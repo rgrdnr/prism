@@ -72,7 +72,7 @@ jest.mock('@/lib/db/client', () => ({
   },
 }));
 jest.mock('@/lib/db/schema', () => ({
-  displays: { id: 'id', name: 'name', lastSeenAt: 'last_seen_at' },
+  displays: { id: 'id', name: 'name', lastSeenAt: 'last_seen_at', screenWidth: 'screen_width', screenHeight: 'screen_height' },
   layouts: { id: 'id' },
 }));
 jest.mock('@/lib/displays/displaySettingsStore', () => ({
@@ -89,6 +89,7 @@ import { NextRequest } from 'next/server';
 import { GET, POST } from '../route';
 import { PATCH, DELETE } from '../[id]/route';
 import { POST as HEARTBEAT } from '../heartbeat/route';
+import { POST as EDITING } from '../[id]/editing/route';
 import { DISPLAY_COOKIE, DISPLAY_MARKER_COOKIE, issueDisplayToken } from '@/lib/auth/displayIdentity';
 
 const PARENT = { userId: 'p1', role: 'parent' };
@@ -217,7 +218,7 @@ describe('PATCH and DELETE /api/displays/:id', () => {
   });
 
   it('changes another screen\'s settings from this device', async () => {
-    mockUpdateReturning.mockReturnValue([{ id: HALL, name: 'Hall', dashboardId: null, settings: {} }]);
+    mockUpdateReturning.mockReturnValue([{ id: HALL, name: 'Hall', dashboardId: null, switches: [], settings: {} }]);
     mockApply.mockResolvedValue({ settings: { 'prism-perf-mode': 'true' }, settingsUpdatedAt: new Date() });
     const res = await PATCH(
       json(`/api/displays/${HALL}`, 'PATCH', { settings: { 'prism-perf-mode': 'true' } }),
@@ -229,30 +230,59 @@ describe('PATCH and DELETE /api/displays/:id', () => {
   });
 
   it('refuses settings that are not screen settings', async () => {
-    const res = await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { settings: { 'prism-theme': 'dark' } }), params(HALL));
+    const res = await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { settings: { 'prism:timezone': 'Europe/Paris' } }), params(HALL));
     expect(res.status).toBe(400);
     expect(mockApply).not.toHaveBeenCalled();
   });
 
-  it('sets the screen\'s dashboard and moves its settings timestamp so it notices', async () => {
-    const DASH = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    mockSelectWhere.mockReturnValue([{ id: DASH }]);
-    mockUpdateReturning.mockReturnValue([{ id: HALL, name: 'Hall', dashboardId: DASH, settings: {} }]);
-    const res = await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { dashboardId: DASH }), params(HALL));
+  it('sets the screen\'s dashboard and switches, and moves its settings timestamp so it notices (#1282)', async () => {
+    const BUS = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const switches = [
+      { when: 'bus', dashboardId: BUS },
+      // One that follows the morning route only, from 10 minutes before to 5 after (#1291).
+      { when: 'bus', dashboardId: KITCHEN, routeIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'], before: 10, after: 5 },
+      { when: 'times', days: [1, 2, 3, 4, 5], from: '07:00', to: '07:45', dashboardId: KITCHEN },
+      // Whether each keeps the screen awake, either way (#1347).
+      { when: 'bus', dashboardId: BUS, staysAwake: false },
+      { when: 'times', days: [6], from: '09:00', to: '10:00', dashboardId: KITCHEN, staysAwake: true },
+    ];
+    mockSelectWhere.mockReturnValue([{ id: KITCHEN }, { id: BUS }]);
+    mockUpdateReturning.mockReturnValue([{ id: HALL, name: 'Hall', dashboardId: KITCHEN, switches, settings: {} }]);
+    const res = await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { dashboardId: KITCHEN, switches }), params(HALL));
     expect(res.status).toBe(200);
+    expect((await res.json()).display).toMatchObject({ dashboardId: KITCHEN, switches });
     expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({
-      dashboardId: DASH,
+      dashboardId: KITCHEN,
+      switches,
       settingsUpdatedAt: expect.any(Date),
     }));
   });
 
-  it('refuses a dashboard that does not exist, and an empty change', async () => {
+  it('refuses a dashboard that does not exist, bad or too many switches, and an empty change', async () => {
+    const BUS = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     mockSelectWhere.mockReturnValue([]);
-    const DASH = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { dashboardId: DASH }), params(HALL))).status).toBe(400);
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { dashboardId: BUS }), params(HALL))).status).toBe(400);
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: [{ when: 'bus', dashboardId: BUS }] }), params(HALL))).status).toBe(400);
     expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { dashboardId: 'x' }), params(HALL))).status).toBe(400);
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: [{ when: 'times', days: [], from: '07:00', to: '08:00', dashboardId: BUS }] }), params(HALL))).status).toBe(400);
+    const thirteen = Array.from({ length: 13 }, () => ({ when: 'bus', dashboardId: BUS }));
+    mockSelectWhere.mockReturnValue([{ id: BUS }]);
+    // A bus window past two hours, or a route that is not an id (#1291).
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: [{ when: 'bus', dashboardId: BUS, before: 121 }] }), params(HALL))).status).toBe(400);
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: [{ when: 'bus', dashboardId: BUS, routeIds: ['morning'] }] }), params(HALL))).status).toBe(400);
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: thirteen }), params(HALL))).status).toBe(400);
+    // Stays awake is on or off, nothing else (#1347).
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: [{ when: 'bus', dashboardId: BUS, staysAwake: 'yes' }] }), params(HALL))).status).toBe(400);
+    expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { switches: [{ when: 'times', days: [1], from: '07:00', to: '08:00', dashboardId: BUS, staysAwake: 1 }] }), params(HALL))).status).toBe(400);
     expect((await PATCH(json(`/api/displays/${HALL}`, 'PATCH', {}), params(HALL))).status).toBe(400);
     expect(mockUpdateSet).not.toHaveBeenCalled();
+  });
+
+  it('back to the default dashboard is null, and needs no lookup', async () => {
+    mockUpdateReturning.mockReturnValue([{ id: HALL, name: 'Hall', dashboardId: null, switches: [], settings: {} }]);
+    const res = await PATCH(json(`/api/displays/${HALL}`, 'PATCH', { dashboardId: null }), params(HALL));
+    expect(res.status).toBe(200);
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ dashboardId: null }));
   });
 
   it('answers 404 for a screen that does not exist, and for an id that is not one', async () => {
@@ -297,8 +327,25 @@ describe('POST /api/displays/heartbeat', () => {
     mockSelectWhere.mockReturnValue([{ id: KITCHEN, name: 'Kitchen', settingsUpdatedAt: edited }]);
     const body = await (await HEARTBEAT(json('/api/displays/heartbeat', 'POST'))).json();
     // The screen compares this with its last sync to notice a remote edit.
-    expect(body.display).toEqual({ id: KITCHEN, name: 'Kitchen', settingsUpdatedAt: edited.toISOString() });
+    expect(body.display).toEqual({ id: KITCHEN, name: 'Kitchen', settingsUpdatedAt: edited.toISOString(), editing: false });
     expect(mockUpdateSet).toHaveBeenCalledWith({ lastSeenAt: expect.any(Date) });
+  });
+
+  it('stores the size the screen reports, and ignores one that is not a screen size (#1153)', async () => {
+    mockJar.set(DISPLAY_COOKIE, issueDisplayToken(KITCHEN));
+    mockSelectWhere.mockReturnValue([{ id: KITCHEN, name: 'Kitchen', settingsUpdatedAt: null }]);
+    await HEARTBEAT(json('/api/displays/heartbeat', 'POST', { width: 1280, height: 800 }));
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({ lastSeenAt: expect.any(Date), screenWidth: 1280, screenHeight: 800 });
+    await HEARTBEAT(json('/api/displays/heartbeat', 'POST', { width: 5, height: 'tall' }));
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({ lastSeenAt: expect.any(Date) });
+  });
+
+  it('says the screen is being edited while a recent mark stands, and not once it is old (#1153)', async () => {
+    mockJar.set(DISPLAY_COOKIE, issueDisplayToken(KITCHEN));
+    mockSelectWhere.mockReturnValue([{ id: KITCHEN, name: 'Kitchen', settingsUpdatedAt: null, editingAt: new Date() }]);
+    expect((await (await HEARTBEAT(json('/api/displays/heartbeat', 'POST'))).json()).display.editing).toBe(true);
+    mockSelectWhere.mockReturnValue([{ id: KITCHEN, name: 'Kitchen', settingsUpdatedAt: null, editingAt: new Date(Date.now() - 10 * 60_000) }]);
+    expect((await (await HEARTBEAT(json('/api/displays/heartbeat', 'POST'))).json()).display.editing).toBe(false);
   });
 
   it('ignores a forged cookie', async () => {
@@ -316,5 +363,25 @@ describe('POST /api/displays/heartbeat', () => {
     expect(body.display).toBeNull();
     expect(mockJar.has(DISPLAY_COOKIE)).toBe(false);
     expect(mockJar.has(DISPLAY_MARKER_COOKIE)).toBe(false);
+  });
+});
+
+describe('POST /api/displays/:id/editing (#1153)', () => {
+  it('marks and clears a screen as being edited', async () => {
+    mockUpdateReturning.mockReturnValue([{ id: KITCHEN }]);
+    const on = await EDITING(json(`/api/displays/${KITCHEN}/editing`, 'POST', { editing: true }), params(KITCHEN));
+    expect(on.status).toBe(200);
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({ editingAt: expect.any(Date) });
+    await EDITING(json(`/api/displays/${KITCHEN}/editing`, 'POST', { editing: false }), params(KITCHEN));
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({ editingAt: null });
+  });
+
+  it('is parent only, and refuses a body that does not say', async () => {
+    mockRequireAuth.mockResolvedValue(CHILD);
+    expect((await EDITING(json(`/api/displays/${KITCHEN}/editing`, 'POST', { editing: true }), params(KITCHEN))).status).toBe(403);
+    mockRequireAuth.mockResolvedValue(PARENT);
+    expect((await EDITING(json(`/api/displays/${KITCHEN}/editing`, 'POST', {}), params(KITCHEN))).status).toBe(400);
+    mockUpdateReturning.mockReturnValue([]);
+    expect((await EDITING(json(`/api/displays/${KITCHEN}/editing`, 'POST', { editing: true }), params(KITCHEN))).status).toBe(404);
   });
 });

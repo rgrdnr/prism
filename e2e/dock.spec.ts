@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import { waitForQuiet } from './helpers/network';
 import { getSeededParentId } from './helpers/auth';
-import { TODAY_TEMPLATE } from '../src/lib/constants/layoutTemplates';
+import { TODAY_TEMPLATE, DEFAULT_TEMPLATE } from '../src/lib/constants/layoutTemplates';
 import { deleteLayout } from './helpers/cleanup';
+import { onCanvas } from './helpers/canvasEditor';
 
 /**
  * The dock on the wall (#922): a Menu word at rest, a labelled one-row dock on
@@ -15,13 +17,74 @@ test.describe('the dock on the wall', () => {
   test.skip(!HAS_TEST_DB, 'needs the seeded test database to log in and create a dashboard');
   test.setTimeout(90_000);
 
-  async function openToday(page: Page) {
+  // This screen's Auto-hide navigation (#1232): on, the dock tucks behind the
+  // Menu tab; off, it stays on screen. Set before the page loads.
+  async function autoHide(page: Page, on: boolean) {
+    await page.addInitScript((v) => window.localStorage.setItem('prism:auto-hide-ui', v), String(on));
+  }
+
+  async function openToday(page: Page, opts: { autoHide?: boolean } = {}) {
+    await autoHide(page, opts.autoHide ?? true);
     const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
     expect(login.ok(), 'precondition: login must succeed').toBe(true);
     const layout = await (await page.request.post('/api/layouts', { data: { name: `Dock e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'today' } })).json();
     await page.goto(`/d/${layout.slug}`);
     await page.locator('[data-today-clock]').waitFor({ timeout: 60_000 });
     return layout as { id: string };
+  }
+
+  async function openGrid(page: Page) {
+    await autoHide(page, false);
+    const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+    expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    const layout = await (await page.request.post('/api/layouts', { data: { name: `Dock grid e2e ${Date.now()}`, widgets: DEFAULT_TEMPLATE.widgets } })).json();
+    await page.goto(`/d/${layout.slug}`);
+    await page.locator('.widget-cell[data-widget="shopping"]').waitFor({ timeout: 60_000 });
+    return layout as { id: string };
+  }
+
+  /** The dock's top edge, and the lowest edge of what is in `selector`. */
+  async function dockAndFoot(page: Page, selector: string) {
+    return page.evaluate((sel) => {
+      const dock = document.querySelector('[data-dock]')!.getBoundingClientRect();
+      const foot = Math.max(...[...document.querySelectorAll(sel)].map((el) => el.getBoundingClientRect().bottom));
+      return { dockTop: dock.top, dockBottom: dock.bottom, foot };
+    }, selector);
+  }
+
+  for (const viewport of [{ width: 1920, height: 1080 }, { width: 1280, height: 800 }]) {
+    test(`Auto-hide navigation off: the dock stays on Glance, and the scene ends above it, at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.clock.install();
+      const layout = await openToday(page, { autoHide: false });
+      try {
+        await expect(page.locator('[data-dock-menu]')).toHaveCount(0);
+        await expect(page.locator('[data-dock]')).toHaveAttribute('data-dock-mode', 'page');
+        await page.mouse.click(viewport.width / 2, viewport.height / 2);
+        await page.clock.runFor(11_000);
+        await expect(page.locator('[data-dock]')).not.toHaveAttribute('aria-hidden', 'true');
+        const m = await dockAndFoot(page, '[data-today-scene]');
+        expect(m.dockBottom, 'the dock is on screen').toBeLessThanOrEqual(viewport.height);
+        expect(m.foot, 'the scene ends above the dock').toBeLessThanOrEqual(m.dockTop + 0.5);
+        expect(m.dockTop - m.foot, 'and does not leave a band of empty screen').toBeLessThanOrEqual(24);
+      } finally {
+        await deleteLayout(page, layout.id);
+      }
+    });
+
+    test(`Auto-hide navigation off: the dock stays on a grid dashboard, and the widgets end above it, at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.clock.install();
+      const layout = await openGrid(page);
+      try {
+        await page.clock.runFor(11_000);
+        await expect(page.locator('[data-dock]')).not.toHaveAttribute('aria-hidden', 'true');
+        const m = await dockAndFoot(page, '.widget-cell');
+        expect(m.foot, 'the lowest widget ends above the dock').toBeLessThanOrEqual(m.dockTop + 0.5);
+      } finally {
+        await deleteLayout(page, layout.id);
+      }
+    });
   }
 
   for (const viewport of [{ width: 1920, height: 1080 }, { width: 1280, height: 800 }]) {
@@ -66,27 +129,69 @@ test.describe('the dock on the wall', () => {
         const tab = page.locator('[data-dock-menu-tab]');
         await expect(tab).toContainText('Menu');
         const rest = (await tab.boundingBox())!;
-        // ...that can be read with no photo behind it, in either theme.
+        // ...that can be read with no photo behind it, in either theme, and at
+        // night, when Today dims the page behind it. The tab is its own glass,
+        // so what is read is its text against that glass laid over the page.
+        // Colours go through a canvas, since Chromium reports some (Tailwind's
+        // colour-mix ones) in oklab rather than rgb.
         const contrast = await tab.evaluate((el) => {
           if (document.documentElement.hasAttribute('data-wallpaper')) return 99;
-          const rgba = (c: string) => (c.match(/[\d.]+/g) ?? []).map(Number);
-          const rgb = (c: string): [number, number, number] => { const [r = 0, g = 0, b = 0] = rgba(c); return [r, g, b]; };
-          const lum = ([r, g, b]: [number, number, number]) => {
-            const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-            return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+          const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+          const rgba = (c: string): [number, number, number, number] => {
+            ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
+            const [r = 0, g = 0, b = 0, a = 0] = ctx.getImageData(0, 0, 1, 1).data;
+            return [r, g, b, a / 255];
           };
-          const text = lum(rgb(getComputedStyle(el).color));
-          // The page's own ground: the first painted background under the tab.
-          let bg = 'rgb(255, 255, 255)';
+          const lum = ([r, g, b]: number[]) => {
+            const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+            return 0.2126 * f(r!) + 0.7152 * f(g!) + 0.0722 * f(b!);
+          };
+          // The page's own ground: the painted backgrounds under the tab, top
+          // down, laid over white.
+          const layers: Array<[number, number, number, number]> = [];
           for (const e of document.elementsFromPoint(innerWidth / 2, innerHeight - 60)) {
-            const c = getComputedStyle(e).backgroundColor;
-            const a = rgba(c)[3];
-            if (c !== 'transparent' && (a === undefined || a > 0.5)) { bg = c; break; }
+            if (e.closest('[data-dock-menu]')) continue;
+            const c = rgba(getComputedStyle(e).backgroundColor);
+            if (c[3] > 0) layers.push(c);
+            if (c[3] >= 1) break;
           }
-          const page = lum(rgb(bg));
-          return (Math.max(text, page) + 0.05) / (Math.min(text, page) + 0.05);
+          let ground = [255, 255, 255];
+          for (const [r, g, b, a] of layers.reverse()) ground = [r, g, b].map((v, i) => v * a + ground[i]! * (1 - a));
+          const [r, g, b, a] = rgba(getComputedStyle(el).backgroundColor);
+          const glass = [r, g, b].map((v, i) => v * a + ground[i]! * (1 - a));
+          const text = lum(rgba(getComputedStyle(el).color));
+          const seen = lum(glass);
+          return (Math.max(text, seen) + 0.05) / (Math.min(text, seen) + 0.05);
         });
         expect(contrast, 'Menu readable on the page').toBeGreaterThanOrEqual(3);
+        // ...and over the wallpaper, even where a pale page (the bus map) sits
+        // behind it: the tab's own glass over white, against its text. Its
+        // colours ease over half a second, so the change is read with the
+        // easing off.
+        const overPale = await tab.evaluate((el) => {
+          const ease = el.style.transition;
+          el.style.transition = 'none';
+          document.documentElement.setAttribute('data-wallpaper', '');
+          const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+          const rgba = (c: string): [number, number, number, number] => {
+            ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
+            const [r = 0, g = 0, b = 0, a = 0] = ctx.getImageData(0, 0, 1, 1).data;
+            return [r, g, b, a / 255];
+          };
+          const lum = ([r, g, b]: number[]) => {
+            const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+            return 0.2126 * f(r!) + 0.7152 * f(g!) + 0.0722 * f(b!);
+          };
+          const cs = getComputedStyle(el);
+          const [r, g, b, a] = rgba(cs.backgroundColor);
+          const glass = [r, g, b].map((v) => v * a + 255 * (1 - a));
+          const text = lum(rgba(cs.color));
+          const ground = lum(glass);
+          document.documentElement.removeAttribute('data-wallpaper');
+          el.style.transition = ease;
+          return (Math.max(text, ground) + 0.05) / (Math.min(text, ground) + 0.05);
+        });
+        expect(overPale, 'Menu readable over the wallpaper on a pale page').toBeGreaterThanOrEqual(4.5);
         expect(Math.abs(rest.y + rest.height - viewport.height), 'on the bottom edge').toBeLessThanOrEqual(1);
         // ...that shrinks to a nub after a few quiet seconds...
         await page.clock.runFor(9_000);
@@ -125,14 +230,37 @@ test.describe('the dock on the wall', () => {
       // #1006: every job is named, the same way, in the same pill.
       await expect(panel.locator('[data-screen-job="away"]')).toBeVisible();
       await expect(panel.locator('[data-screen-job="babysitter"]')).toBeVisible();
-      // #1014: Settings and Help first, set apart; one Babysitter, the page.
-      await expect(panel.locator('[data-dock-more-top] [data-dock-item="/settings"]')).toBeVisible();
-      await expect(panel.locator('[data-dock-more-top] [data-dock-item="/help"]')).toBeVisible();
+      // #1257: Settings, Help and Sign in are tiles under Prism, not a pill row.
+      await expect(panel.locator('[data-dock-more-top]')).toHaveCount(0);
+      await expect(panel.locator('[data-dock-prism] [data-dock-item="/settings"]')).toBeVisible();
+      await expect(panel.locator('[data-dock-prism] [data-dock-item="/help"]')).toBeVisible();
+      await expect(panel.locator('[data-dock-prism] [data-dock-sign]')).toBeVisible();
       await expect(panel.locator('[data-dock-more-grid] [data-dock-item="/settings"]'), 'Settings is not a page tile').toHaveCount(0);
-      const top = await panel.locator('[data-dock-more-top]').evaluate((e) => e.getBoundingClientRect().bottom);
-      const firstPage = await panel.locator('[data-dock-more-grid]').evaluate((e) => e.getBoundingClientRect().top);
-      expect(top, 'Settings and Help above the pages').toBeLessThanOrEqual(firstPage);
+      // #1257: on a wall, This screen, then Pages, then Prism, top to bottom.
+      const order = await panel.locator('[data-dock-more-group]').evaluateAll((els) => els
+        .map((e) => ({ group: e.getAttribute('data-dock-more-group'), top: e.getBoundingClientRect().top }))
+        .sort((a, b) => a.top - b.top).map((g) => g.group));
+      expect(order, 'group order on a wall').toEqual(['screen', 'pages', 'prism']);
       await expect(panel.getByText('Pages', { exact: true })).toBeVisible();
+      await expect(panel.getByText('Prism', { exact: true })).toBeVisible();
+      // #1257: one tile style across the three groups: one height, one border,
+      // one corner, the icon above the name.
+      const tiles = await panel.locator('[data-dock-more-tiles] > *').evaluateAll((els) => els.map((e) => {
+        const r = e.getBoundingClientRect();
+        const cs = getComputedStyle(e);
+        const icon = e.querySelector('svg')!.getBoundingClientRect();
+        const name = [...e.querySelectorAll('span')].find((x) => (x.textContent ?? '').trim())!.getBoundingClientRect();
+        return {
+          tile: e.getAttribute('data-dock-item') ?? e.getAttribute('data-screen-job') ?? (e.hasAttribute('data-dock-sign') ? 'sign' : '?'),
+          h: Math.round(r.height), border: cs.borderTopWidth, radius: cs.borderTopLeftRadius, above: icon.bottom <= name.top + 1, icon: Math.round(icon.width),
+        };
+      }));
+      expect(tiles.map((x) => x.tile)).toEqual(expect.arrayContaining(['edit', '/help', '/settings', 'sign']));
+      expect(new Set(tiles.map((x) => x.h)).size, `one height for every tile: ${JSON.stringify(tiles)}`).toBe(1);
+      expect(new Set(tiles.map((x) => x.border)).size, `one border: ${JSON.stringify(tiles)}`).toBe(1);
+      expect(new Set(tiles.map((x) => x.radius)).size, `one corner: ${JSON.stringify(tiles)}`).toBe(1);
+      expect(new Set(tiles.map((x) => x.icon)).size, `one icon size: ${JSON.stringify(tiles)}`).toBe(1);
+      for (const x of tiles) expect(x.above, `${x.tile}: icon above its name`).toBe(true);
       // The modes stay one tap away, under This screen, apart from the pages.
       await expect(panel.locator('[data-dock-screen-jobs] [data-screen-job="babysitter"]')).toHaveText('Babysitter mode');
       await expect(panel.locator('[data-dock-pages] [data-screen-job]'), 'no mode among the pages').toHaveCount(0);
@@ -145,7 +273,7 @@ test.describe('the dock on the wall', () => {
       expect(jobs.find((j) => j.job === 'away')!.text).toBe('Away mode');
       expect(new Set(jobs.map((j) => j.h)).size, `one height for every job: ${JSON.stringify(jobs)}`).toBe(1);
       // Tiles like the pages (#1006): five a row, each job's icon above its name.
-      for (const grid of ['[data-dock-more-grid]', '[data-dock-jobs-grid]']) {
+      for (const grid of ['[data-dock-more-grid]', '[data-dock-jobs-grid]', '[data-dock-prism-grid]']) {
         const cols = await panel.locator(grid).evaluate((g) => getComputedStyle(g).gridTemplateColumns.split(' ').length);
         expect(cols, `${grid}: five a row`).toBe(5);
       }
@@ -157,6 +285,31 @@ test.describe('the dock on the wall', () => {
       for (const j of stacked) expect(j.above, `${j.job}: icon above its name`).toBe(true);
       expect(new Set(stacked.map((j) => j.size)).size, `one icon size: ${JSON.stringify(stacked)}`).toBe(1);
       expect(new Set(stacked.map((j) => j.top)).size, `icons on one line: ${JSON.stringify(stacked)}`).toBe(1);
+    } finally {
+      await deleteLayout(page, layout.id);
+    }
+  });
+
+  // #1257: This screen is in More on every page, and Edit layout from a page
+  // opens the editor on the screen's dashboard: its canvas (#1283).
+  test('on /chores More has This screen, and Edit layout opens the editor on the dashboard', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+    expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    const layout = await (await page.request.post('/api/layouts', { data: { name: `Dock e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'today' } })).json() as { id: string; slug: string };
+    try {
+      await page.goto(`/d/${layout.slug}/chores`);
+      await expect(page.locator('[data-dock]')).toBeVisible({ timeout: 60_000 });
+      await page.locator('[data-dock-more]').click();
+      const panel = page.locator('[data-dock-more-panel]');
+      const jobs = panel.locator('[data-dock-screen-jobs]');
+      await expect(jobs).toBeVisible();
+      for (const j of ['edit', 'reload', 'away', 'babysitter', 'screensaver']) await expect(jobs.locator(`[data-screen-job="${j}"]`)).toBeVisible();
+      const first = await panel.locator('[data-dock-more-group]').first().getAttribute('data-dock-more-group');
+      expect(first, 'This screen leads on a wall').toBe('screen');
+      await jobs.locator('[data-screen-job="edit"]').click();
+      await onCanvas(page);
+      expect(new URL(page.url()).pathname, 'the editor is open on the dashboard').toBe(`/edit/${layout.id}`);
     } finally {
       await deleteLayout(page, layout.id);
     }
@@ -236,8 +389,8 @@ test.describe('the dock on the wall', () => {
         expect(i.w).toBeGreaterThanOrEqual(44);
         expect(i.h).toBeGreaterThanOrEqual(44);
       }
-      // The phone's own tools button sits above the dock, never on it.
-      const fab = page.getByRole('button', { name: 'Dashboard options' });
+      // The round button (a page's Add) sits above the dock, never on it.
+      const fab = page.locator('[data-page-add]');
       if (await fab.count()) {
         const f = await fab.boundingBox();
         const d = await dock.boundingBox();
@@ -246,21 +399,111 @@ test.describe('the dock on the wall', () => {
     });
   }
 
-  // #1020: on a phone, one clear Add per page and nothing floating over a page's
-  // content. The options button is the dashboard's own, and it adds nothing.
-  test('on a phone: options only on the dashboard, no "+" on it, and Shopping\'s header keeps one add', async ({ page }) => {
+  // On a phone the dock is see-through glass, so the page reads through it as
+  // it scrolls under; on the wall it stays solid.
+  test('on a phone the dock is see-through glass; on the wall it is solid', async ({ page }) => {
+    const look = async () => page.locator('[data-dock]').evaluate((el) => {
+      const cs = getComputedStyle(el);
+      // rgb(r, g, b, a), rgb(r g b / a), or another space such as oklab(l a b / alpha).
+      const args = /\(([^)]+)\)/.exec(cs.backgroundColor)?.[1] ?? '';
+      const alpha = args.includes('/') ? args.split('/')[1]?.trim() : args.split(',')[3]?.trim();
+      return { alpha: alpha === undefined ? 1 : Number(alpha), blur: cs.backdropFilter || (cs as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter || '' };
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/chores');
+    await expect(page.locator('[data-dock]')).toBeVisible({ timeout: 60_000 });
+    const phone = await look();
+    expect(phone.alpha, 'the phone dock lets the page through').toBeLessThan(0.8);
+    expect(phone.blur, 'and blurs it').toContain('blur');
+
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto('/chores');
+    await expect(page.locator('[data-dock]')).toBeVisible({ timeout: 60_000 });
+    expect((await look()).alpha, 'the wall dock is solid').toBe(1);
+  });
+
+  // #1353: from a phone you edit a screen, never the phone. More has Edit a
+  // screen under Screens, and the editor says which screen it is.
+  test('on a phone, More > Edit a screen opens a screen\'s editor, which says it is not this phone', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+    expect(login.ok()).toBe(true);
+    await page.goto('/chores');
+    await expect(page.locator('[data-dock]')).toBeVisible({ timeout: 60_000 });
+    await page.locator('[data-dock-more]').click();
+    const panel = page.locator('[data-dock-more-panel]');
+    await expect(panel).toBeVisible();
+    const groups = await panel.locator('[data-dock-more-group]').evaluateAll((els) => els.map((e) => e.getAttribute('data-dock-more-group')));
+    expect(groups.indexOf('screens'), 'Screens after Pages').toBeGreaterThan(groups.indexOf('pages'));
+    expect(groups.indexOf('screens'), 'Screens before Prism').toBeLessThan(groups.indexOf('prism'));
+    const tile = panel.locator('[data-dock-more-group="screens"] [data-screen-job="edit-a-screen"]');
+    await expect(tile).toHaveText('Edit a screen');
+    // Measured once the panel has finished opening (it zooms in).
+    await expect.poll(async () => (await tile.boundingBox())?.x ?? -1, { message: 'the tile settles inside the phone' }).toBeGreaterThanOrEqual(0);
+    const box = (await tile.boundingBox())!;
+    expect(box.width, 'a tile a finger can hit').toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, 'inside the phone').toBeLessThanOrEqual(390);
+    await expect(page.locator('[data-screen-job="edit"]'), 'no Edit layout on a phone').toHaveCount(0);
+
+    const { displays } = await (await page.request.get('/api/displays')).json() as { displays: Array<{ id: string; name: string }> };
+    await tile.click();
+    if (displays.length > 1) {
+      await page.waitForURL((u) => u.pathname === '/settings' && u.searchParams.get('section') === 'displays', { timeout: 60_000 });
+      return;
+    }
+    await onCanvas(page);
+    const path = new URL(page.url()).pathname;
+    if (displays.length === 1) expect(path, 'the one screen\'s editor').toBe(`/screens/${displays[0]!.id}`);
+    else expect(path, 'the default dashboard\'s editor').toMatch(/^\/edit\//);
+    const line = page.locator('[data-editing-not-this-phone]');
+    await expect(line).toHaveText(/^You are editing .+, not this phone\.$/);
+    if (displays.length === 1) await expect(line).toHaveText(`You are editing ${displays[0]!.name}, not this phone.`);
+    const title = (await page.locator('[data-canvas-editor] header h1').boundingBox())!;
+    const under = (await line.boundingBox())!;
+    expect(under.y, 'the line is under the title').toBeGreaterThanOrEqual(title.y + title.height - 1);
+    expect(under.x + under.width, 'and inside the phone').toBeLessThanOrEqual(390);
+  });
+
+  // #1020, #1354: on a phone the round button is a page's Add and nothing
+  // else, so the dashboard has none; its cards' tools are under More > This
+  // phone.
+  test('on a phone: no round button on the dashboard, This phone has Cards and Reorder, and Shopping\'s round button is its one Add', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
     expect(login.ok()).toBe(true);
     await page.goto('/');
-    const options = page.locator('[data-mobile-options]');
-    await expect(options).toBeVisible({ timeout: 60_000 });
-    await expect(options).toHaveAttribute('aria-label', 'Dashboard options');
-    await expect(options.locator('svg.lucide-plus'), 'not a "+"').toHaveCount(0);
+    await expect(page.locator('[data-mobile-cards]')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-page-add], [data-mobile-options]'), 'no round button on the dashboard').toHaveCount(0);
+
+    // Cards opens once More has gone.
+    const more = page.locator('[data-dock-more-panel]');
+    await page.locator('[data-dock-more]').click();
+    await more.locator('[data-phone-job="cards"]').click();
+    const cards = page.locator('[data-phone-cards]');
+    await expect(cards).toBeVisible();
+    await expect(more).toHaveCount(0);
+    await expect(cards.getByText('Rows', { exact: true })).toBeVisible();
+    await cards.locator('[data-phone-cards-done]').click();
+    await expect(cards).toHaveCount(0);
+
+    // Reorder: a Done bar above the dock, and Done ends it.
+    await page.locator('[data-dock-more]').click();
+    await more.locator('[data-phone-job="reorder"]').click();
+    const bar = page.locator('[data-reorder-done-bar]');
+    await expect(bar).toBeVisible();
+    const [b, d] = await Promise.all([bar.boundingBox(), page.locator('[data-dock]').boundingBox()]);
+    expect(b!.y + b!.height, 'the Done bar sits above the dock').toBeLessThanOrEqual(d!.y);
+    expect(b!.x).toBeGreaterThanOrEqual(0);
+    expect(b!.x + b!.width, 'inside the phone').toBeLessThanOrEqual(390);
+    await bar.locator('[data-reorder-done]').click();
+    await expect(bar).toHaveCount(0);
+    await expect(page.locator('[data-mobile-cards]')).toBeVisible();
 
     await page.goto('/shopping');
     await expect(page.locator('[data-shopping-manage]')).toBeVisible({ timeout: 60_000 });
-    await expect(page.locator('[data-mobile-options]'), 'no options button off the dashboard').toHaveCount(0);
+    await expect(page.locator('[data-mobile-options]'), 'no options button anywhere').toHaveCount(0);
     // #1028: on a subpage the round button is the page's Add; here it brings up the add field.
     const add = page.locator('[data-page-add]');
     await expect(add).toHaveAttribute('aria-label', 'Add item');
@@ -300,7 +543,7 @@ test.describe('the dock on the wall', () => {
 
     // #1036: no screensaver on a phone.
     await page.goto('/');
-    await expect(page.locator('[data-mobile-options]')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-mobile-cards]')).toBeVisible({ timeout: 60_000 });
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.waitForTimeout(1500);
     await expect(page.locator('[data-screensaver]'), 'no screensaver on a phone').toHaveCount(0);
@@ -329,13 +572,13 @@ test.describe('the dock on the wall', () => {
     expect(ring.match(/0px 0px 0px [1-9]/g) ?? [], 'no focus ring round the menu').toEqual([]);
     await page.keyboard.press('Escape');
 
-    // Never over an open window: on the dashboard, open one and the button goes.
-    await page.goto('/');
-    await expect(options).toBeVisible({ timeout: 60_000 });
+    // Never over an open window: on Shopping, open one and the round button goes.
+    await page.goto('/shopping');
+    await expect(add).toBeVisible({ timeout: 60_000 });
     await page.evaluate(() => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.id = 'probe-dialog'; document.body.appendChild(d); });
-    await expect(options).toBeHidden();
+    await expect(add).toBeHidden();
     await page.evaluate(() => document.getElementById('probe-dialog')?.remove());
-    await expect(options).toBeVisible();
+    await expect(add).toBeVisible();
   });
 
   // #1028: on every subpage the round button is that page's Add, the header has
@@ -393,7 +636,7 @@ test.describe('the dock on the wall', () => {
     await page.goto('/calendar');
     await expect(page.getByRole('navigation', { name: 'Pages' })).toBeVisible({ timeout: 60_000 });
     // The phone check settles after the first paint; swipe once it has.
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.waitForTimeout(1000);
     const row = await page.getByRole('navigation', { name: 'Pages' }).locator('a[href]').evaluateAll((as) => as.map((a) => new URL((a as HTMLAnchorElement).href).pathname));
     const at = row.indexOf('/calendar');
@@ -423,7 +666,7 @@ test.describe('the dock on the wall', () => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
     await page.goto('/calendar');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => {
       const target = document.body;
       const t = (x: number) => [new Touch({ identifier: 0, target, clientX: x, clientY: 500 })];

@@ -36,6 +36,7 @@ import { BabysitterModeToggle } from '@/components/babysitter-mode';
 import { PerformanceModeBadge } from '@/components/layout/PerformanceModeBadge';
 import { useAutoHideUI } from '@/lib/hooks/useAutoHideUI';
 import { RefreshCw } from 'lucide-react';
+import { MORE_TILE } from '@/lib/constants/dock';
 
 
 /**
@@ -228,7 +229,7 @@ export function DashboardHeader({
 
 /**
  * This screen's jobs: Edit layout, Reload, the performance badge, Babysitter
- * and Away modes, and the screensaver. The top bar draws them as icons with
+ * and Away modes, and Idle now. The top bar draws them as icons with
  * their names as tooltips; the dock's More panel draws every one of them with
  * its name, the same way (#922, #1006).
  */
@@ -237,10 +238,10 @@ export function ScreenJobs({ onEditClick, onScreensaverClick, labelled = false }
   onScreensaverClick?: () => void;
   labelled?: boolean;
 }) {
-  // Labelled, a job is a tile like the More panel's pages: the icon above its
-  // name (#1006). h-auto undoes the Button's fixed height on the mode toggles.
+  // Labelled, a job is a tile like every other in the More panel: the icon
+  // above its name (#1006, #1257).
   const job = labelled
-    ? 'flex h-auto min-h-[64px] min-w-[64px] flex-col items-center justify-center gap-1 rounded-2xl px-3 py-2 text-caption font-medium text-foreground hover:bg-muted [&_svg]:size-5'
+    ? MORE_TILE
     : 'p-2 rounded-md hover:bg-accent transition-colors';
   return (
     <>
@@ -267,12 +268,12 @@ export function ScreenJobs({ onEditClick, onScreensaverClick, labelled = false }
           onMouseDown={(e) => { e.stopPropagation(); }}
           onClick={(e) => { e.stopPropagation(); onScreensaverClick(); }}
           className={job}
-          aria-label="Start screensaver"
-          title={labelled ? undefined : 'Screensaver'}
+          aria-label="Go idle now"
+          title={labelled ? undefined : 'Idle now'}
           data-screen-job="screensaver"
         >
           <ScreensaverIcon />
-          {labelled && <span>Screensaver</span>}
+          {labelled && <span>Idle now</span>}
         </button>
       )}
     </>

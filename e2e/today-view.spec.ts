@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { canvasShows, onCanvas } from './helpers/canvasEditor';
 import { getSeededParentId } from './helpers/auth';
 import { TODAY_TEMPLATE } from '../src/lib/constants/layoutTemplates';
 import { deleteLayout } from './helpers/cleanup';
@@ -39,6 +40,16 @@ test.describe('the Today view', () => {
     units: { temperature: 'F', windSpeed: 'mph', precipitation: 'in' },
     lastUpdated: day.toISOString(),
   };
+
+  // With Auto-hide navigation on, the dock waits behind the Menu tab; off
+  // (the default without the scenery look, #1232), it is on screen.
+  async function openMore(page: Page) {
+    const menu = page.locator('[data-dock-menu]');
+    const more = page.locator('[data-dock-more]');
+    await expect(menu.or(more).first()).toBeVisible({ timeout: 30_000 });
+    if (await menu.isVisible()) await menu.click();
+    await more.click();
+  }
 
   async function login(page: Page) {
     const res = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
@@ -429,10 +440,11 @@ test.describe('the Today view', () => {
     const at = (h: number, m = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m);
     await page.clock.setFixedTime(at(19, 0));
     await login(page);
-    // Night by this dashboard's own rule (#1152), so the test does not hang on
-    // where the sun sets at the season it runs in.
-    const idleBackground = { day: 'dashboard', night: 'dashboard', switch: { by: 'clock', from: '18:00', to: '06:00' } };
-    const layout = await (await page.request.post('/api/layouts', { data: { name: `Night e2e ${Date.now()}`, widgets: ARC_WIDGETS, view: 'today', idleBackground } })).json();
+    // Night by the screen's own rule (#1152, #1345), so the test does not hang
+    // on where the sun sets at the season it runs in.
+    const day = { day: 'dashboard', night: 'dashboard', switch: { by: 'clock', from: '18:00', to: '06:00' }, nightLevel: 0 };
+    await page.addInitScript((value) => localStorage.setItem('prism-screen-day', value), JSON.stringify(day));
+    const layout = await (await page.request.post('/api/layouts', { data: { name: `Night e2e ${Date.now()}`, widgets: ARC_WIDGETS, view: 'today' } })).json();
     try {
       const tomorrow = (h: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, h);
       await page.route('**/api/weather*', (route) => route.fulfill({ json: { ...WEATHER, sunrise: at(6, 30).toISOString(), sunset: at(16, 40).toISOString(), moonrise: at(17, 30).toISOString(), moonset: tomorrow(9).toISOString(), moonPhase: 0.3 } }));
@@ -588,6 +600,29 @@ test.describe('the Today view', () => {
       expect(widths.next, 'Next is as wide as its words').toBeLessThan(widths.wrap * 0.9);
       for (const r of widths.rows) expect(r, 'a later row is as wide as its words').toBeLessThan(widths.wrap * 0.9);
 
+      // #1186: a shade sits behind the day on the left, under the list, so its
+      // smaller lines read over a bright photo.
+      const shade = await page.evaluate(() => {
+        const s = document.querySelector('[data-today-shade]');
+        const l = document.querySelector('[data-today-list="wall"]')!.getBoundingClientRect();
+        if (!s) return null;
+        const r = s.getBoundingClientRect();
+        return { covers: r.left <= l.left && r.top <= l.top && r.bottom >= l.bottom, image: getComputedStyle(s).backgroundImage };
+      });
+      expect(shade, 'the day has a shade behind it').not.toBeNull();
+      expect(shade!.covers).toBe(true);
+      expect(shade!.image).toContain('radial-gradient');
+
+      // #1186: once both are over, they are earlier today, not later.
+      await page.clock.setFixedTime(at(16));
+      await page.reload();
+      await expect(list).toBeVisible({ timeout: 60_000 });
+      const earlier = list.locator('[data-today-group="earlierToday"]');
+      await expect(earlier.getByText('Earlier today', { exact: true })).toBeVisible();
+      await expect(earlier.locator('[data-today-later-row]').filter({ hasText: `List first ${tag}` })).toBeVisible();
+      await expect(earlier.locator('[data-today-later-row]').filter({ hasText: `List second ${tag}` })).toBeVisible();
+      await expect(list.locator('[data-today-group="laterToday"] [data-today-later-row]').filter({ hasText: String(tag) })).toHaveCount(0);
+
       // Switched on, the arc comes back in its place.
       const arcOn = TODAY_TEMPLATE.widgets.map((w) => (w.i === 'calendar' ? { ...w, settings: { ...(w.settings ?? {}), arc: true } } : w));
       await page.request.patch(`/api/layouts/${layout.id}`, { data: { widgets: arcOn } });
@@ -647,11 +682,17 @@ test.describe('the Today view', () => {
   });
 
   // #1152: Through the day shows the screen in each state at once.
-  test('Through the day: tapping Night shows the night look on Today, and Active brings the day back', async ({ page }) => {
+  test('idle at night shows the night look on Today, and in use by day brings the day back', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     const d = new Date();
     await page.clock.setFixedTime(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 10));
     await login(page);
+    // This screen idles as its dashboard (#1345), seeded once so Done's save survives the reload.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('e2e-day-seeded')) return;
+      localStorage.setItem('prism-screen-day', JSON.stringify({ day: 'dashboard', night: 'dashboard', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 0 }));
+      sessionStorage.setItem('e2e-day-seeded', '1');
+    });
     const layout = await (await page.request.post('/api/layouts', { data: { name: `Day e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'today' } })).json();
     try {
       await page.route('**/api/weather*', (route) => route.fulfill({ json: WEATHER }));
@@ -659,45 +700,59 @@ test.describe('the Today view', () => {
       const scene = page.locator('[data-today-scene]');
       await expect(scene).toBeVisible({ timeout: 60_000 });
       await expect(scene, '10 am is day').not.toHaveAttribute('data-today-night', 'true');
-      await page.locator('[data-dock-menu]').click();
-      await page.locator('[data-dock-more]').click();
+      await openMore(page);
       await page.locator('[data-dock-more-panel] [data-screen-job="edit"]').click();
-      await page.locator('[data-editor-open="day"]').click();
-      const sheet = page.locator('[data-editor-sheet="day"]');
+      // Edit opens the canvas (#1283): Today in the frame, the panels beside it.
+      const frame = await onCanvas(page);
+      const shown = frame.locator('[data-today-scene]');
+      await page.locator('[data-editor-open="screen"]').click();
+      const sheet = page.locator('[data-editor-sheet="screen"]');
       await expect(sheet).toBeVisible();
 
-      // Night: warm ink and the veil, at once.
-      await sheet.locator('[data-day-state="night"]').click();
-      await expect(scene).toHaveAttribute('data-today-night', 'true');
-      await expect(page.locator('[data-today-veil]')).toHaveCount(1);
+      // Idle at night, on the canvas's toggles: warm ink and the veil, at once (#1233, #1348).
+      await canvasShows(page, 'idle', 'night');
+      await expect(shown).toHaveAttribute('data-today-night', 'true');
+      await expect(frame.locator('[data-today-veil]')).toHaveCount(1);
+      // The veil stands in for the day's shade (#1186).
+      await expect(frame.locator('[data-today-shade]')).toHaveCount(0);
       // The ink eases to warm.
-      await expect.poll(() => page.locator('[data-today-clock]').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(255, 226, 190)');
+      await expect.poll(() => frame.locator('[data-today-clock]').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(255, 226, 190)');
+      // Glance in use at night (#1348): its veil, as the wall draws it, and nothing faded.
+      await canvasShows(page, 'in-use');
+      await expect(shown).toHaveAttribute('data-today-night', 'true');
+      await expect(shown).not.toHaveAttribute('data-today-idle', 'true');
+      await expect(frame.locator('[data-today-veil]')).toHaveCount(1);
+      await expect(page.locator('[data-canvas-caption]')).toContainText(', in use, at night: the dashboard as someone using it sees it, under its night veil.');
+      await canvasShows(page, 'idle');
 
-      // Screen off: the preview goes black over the scene, under the bar.
-      await sheet.locator('[data-night-look="off"]').click();
-      const off = page.locator('[data-preview-night="off"]');
+      // Screen off: the preview goes black over the scene, and the panels stay.
+      await sheet.getByLabel('At night it shows').selectOption({ label: 'Screen off' });
+      const off = frame.locator('[data-preview-night="off"]');
       await expect(off).toHaveCount(1);
       expect(await off.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
       await expect(page.locator('[data-editor-bar] nav')).toBeVisible();
 
-      // Active: the day again.
-      await sheet.locator('[data-day-state="active"]').click();
-      await expect(scene).not.toHaveAttribute('data-today-night', 'true');
+      // In use by day, on the canvas's toggles (#1348): the day again.
+      await canvasShows(page, 'in-use', 'day');
+      await expect(shown).not.toHaveAttribute('data-today-night', 'true');
       await expect(off).toHaveCount(0);
+      await expect(frame.locator('[data-today-shade]')).toHaveCount(1);
 
-      // Done keeps the night look with the dashboard.
+      // Done keeps the night look with the screen (#1345), not the dashboard.
       await page.locator('[data-editor-done]').click();
       await expect(page.locator('[data-editor-bar]')).toHaveCount(0);
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('prism-screen-day') ?? 'null')))
+        .toEqual({ day: 'dashboard', night: 'off', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 0 });
       const saved = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
-      expect(saved.idleBackground).toEqual({ day: 'dashboard', night: 'off', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 } });
+      expect(saved.idleBackground).toEqual({ source: 'dashboard' });
     } finally {
       await deleteLayout(page, layout.id);
     }
   });
 
-  // #1151: Today, the built-in dashboard, is edited from the bar at the foot
-  // of the screen, where editing starts; nothing is drawn at the top.
-  test('Today is edited from the bottom bar: widgets show and hide live, and it cannot be deleted', async ({ page }) => {
+  // #1151: Today, the built-in dashboard, is edited as any other, on the
+  // canvas (#1283): it stays the scene while its widgets show and hide.
+  test('Today is edited on the canvas: widgets show and hide live, and it cannot be deleted', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await login(page);
     const layout = await (await page.request.post('/api/layouts', { data: { name: `Built in e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'today' } })).json();
@@ -705,39 +760,23 @@ test.describe('the Today view', () => {
       await page.route('**/api/weather*', (route) => route.fulfill({ json: WEATHER }));
       await page.goto(`/d/${layout.slug}`);
       await expect(page.locator('[data-today-scene]')).toBeVisible({ timeout: 60_000 });
-      await page.locator('[data-dock-menu]').click();
-      await page.locator('[data-dock-more]').click();
+      await openMore(page);
       await page.locator('[data-dock-more-panel] [data-screen-job="edit"]').click();
-
-      // The bar takes the dock's place at the foot, and no control is in the top half.
-      const bar = page.locator('[data-editor-bar] nav');
-      await expect(bar).toBeVisible({ timeout: 60_000 });
-      const geometry = await page.evaluate(() => {
-        const vh = window.innerHeight;
-        const nav = document.querySelector('[data-editor-bar] nav')!.getBoundingClientRect();
-        const topControls = [...document.querySelectorAll('button, [role="tab"]')]
-          .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom < vh / 2; })
-          .filter((el) => !el.closest('[data-today-scene]'))
-          .map((el) => el.textContent?.trim() || el.getAttribute('aria-label'));
-        return { navTop: nav.top, navBottom: nav.bottom, vh, topControls };
-      });
-      expect(geometry.navTop, 'the bar sits at the foot').toBeGreaterThan(geometry.vh * 0.85);
-      expect(geometry.navBottom).toBeLessThanOrEqual(geometry.vh);
-      expect(geometry.topControls, 'no editing control at the top').toEqual([]);
-      await expect(page.locator('[data-today-scene]'), 'Today stays the scene while editing').toBeVisible();
+      const frame = await onCanvas(page);
+      await expect(frame.locator('[data-today-scene]'), 'Today stays the scene while editing').toBeVisible();
 
       // Widgets: hiding the weather takes it off the scene at once.
-      await expect(page.locator('[data-today-corner="right"]')).toBeVisible();
+      await expect(frame.locator('[data-today-corner="right"]')).toBeVisible();
       await page.locator('[data-editor-open="widgets"]').click();
       await page.locator('[data-part-show="weather"]').click();
-      await expect(page.locator('[data-today-corner="right"]')).toHaveCount(0);
+      await expect(frame.locator('[data-today-corner="right"]')).toHaveCount(0);
 
-      // Dashboard: Today is marked built in, and Delete is off, in the bar and on the server.
-      await page.locator('[data-editor-open="dashboard"]').click();
-      const row = page.locator(`[data-dashboard-row="${layout.id}"]`);
-      await expect(row.locator('[data-built-in-mark]')).toBeVisible();
-      await expect(page.locator('[data-dashboard-delete]')).toBeDisabled();
-      await expect(page.locator('[data-built-in-note]')).toBeVisible();
+      // The header menu (#1350): Glance is built in, and Delete is off, in the menu and on the server.
+      await page.locator('[data-dashboard-jobs]').click();
+      await expect(page.locator('[data-dashboard-job="delete"]')).toBeDisabled();
+      await expect(page.locator('[data-dashboard-job="rename"]')).toHaveCount(0);
+      await expect(page.locator('[data-dashboard-menu-note]')).toContainText('Glance is built in');
+      await page.keyboard.press('Escape');
       expect((await page.request.delete(`/api/layouts/${layout.id}`)).status(), "the server refuses too").toBe(409);
 
       // Done saves: the weather stays hidden after a reload.
@@ -750,8 +789,8 @@ test.describe('the Today view', () => {
     }
   });
 
-  // #1151: a fresh install has only Today; the Dashboard sheet makes one of its own.
-  test('the Dashboard sheet makes a new dashboard of your own', async ({ page }) => {
+  // #1151: a fresh install has only Today; the header menu makes one of its own (#1350).
+  test('the header menu makes a new dashboard of your own', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await login(page);
     const layout = await (await page.request.post('/api/layouts', { data: { name: `From Today e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'today' } })).json();
@@ -760,11 +799,11 @@ test.describe('the Today view', () => {
       await page.route('**/api/weather*', (route) => route.fulfill({ json: WEATHER }));
       await page.goto(`/d/${layout.slug}`);
       await expect(page.locator('[data-today-scene]')).toBeVisible({ timeout: 60_000 });
-      await page.locator('[data-dock-menu]').click();
-      await page.locator('[data-dock-more]').click();
+      await openMore(page);
       await page.locator('[data-dock-more-panel] [data-screen-job="edit"]').click();
-      await page.locator('[data-editor-open="dashboard"]').click({ timeout: 60_000 });
-      await page.locator('[data-dashboard-new]').click();
+      await onCanvas(page);
+      await page.locator('[data-dashboard-jobs]').click({ timeout: 60_000 });
+      await page.locator('[data-dashboard-job="new"]').click();
       await page.getByPlaceholder('e.g. Kitchen Display').fill(name);
       await page.getByRole('button', { name: 'Create' }).click();
       await expect.poll(async () => {
@@ -777,94 +816,6 @@ test.describe('the Today view', () => {
       await deleteLayout(page, made.id);
     } finally {
       await deleteLayout(page, layout.id);
-    }
-  });
-
-  // #931: the Calendar starting layout.
-  for (const viewport of [{ width: 1920, height: 1080 }, { width: 1280, height: 800 }]) {
-    test(`the Calendar layout: today widest, nothing under the floor, week and month, an event opens its sheet, at ${viewport.width}x${viewport.height}`, async ({ page }) => {
-      await page.setViewportSize(viewport);
-      await login(page);
-      const d = new Date();
-      const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 10);
-      const title = `Board check ${Date.now()}`;
-      const ev = await postEvent(page, { title, startTime: start.toISOString(), endTime: new Date(start.getTime() + 3600_000).toISOString(), allDay: false, createdBy: getSeededParentId() });
-      const event = await ev.json();
-      const layout = await (await page.request.post('/api/layouts', { data: { name: `Board e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'calendar' } })).json();
-      try {
-        await page.route('**/api/weather*', (route) => route.fulfill({ json: WEATHER }));
-        await page.goto(`/d/${layout.slug}`);
-        await page.locator('[data-board-week]').waitFor({ timeout: 60_000 });
-        const m = await page.evaluate(() => {
-          const cols = [...document.querySelectorAll('[data-board-week] > [data-board-day]')].map((c) => ({ w: c.getBoundingClientRect().width, today: c.hasAttribute('data-board-today') }));
-          const probe = document.createElement('div'); probe.style.fontSize = 'var(--text-floor)'; document.body.appendChild(probe);
-          const floor = parseFloat(getComputedStyle(probe).fontSize); probe.remove();
-          const texts = [...document.querySelectorAll('[data-calendar-board] *')].filter((el) => el.children.length === 0 && (el.textContent ?? '').trim());
-          return {
-            cols,
-            small: texts.filter((el) => parseFloat(getComputedStyle(el).fontSize) < floor - 0.01).length,
-            cut: [...document.querySelectorAll('[data-board-event]')].filter((el) => el.scrollWidth > el.clientWidth + 1).length,
-          };
-        });
-        expect(m.cols).toHaveLength(7);
-        const todayCol = m.cols.find((c) => c.today)!;
-        for (const c of m.cols.filter((c) => !c.today)) expect(todayCol.w, 'today is the widest column').toBeGreaterThan(c.w);
-        expect(m.small, 'text under the floor').toBe(0);
-        expect(m.cut, 'event text cut').toBe(0);
-
-        await page.locator('[data-board-event]').filter({ hasText: title }).click();
-        await expect(page.locator('[data-event-sheet]').getByRole('heading', { name: title })).toBeVisible();
-        await page.locator('[data-event-sheet] [data-sheet-close]').click();
-
-        await page.locator('[data-board-switch="month"]').click();
-        await expect(page.locator('[data-calendar-board]')).toHaveAttribute('data-board-mode', 'month');
-        await expect(page.locator('[data-board-month] [data-board-today]')).toHaveCount(1);
-      } finally {
-        await deleteLayout(page, layout.id);
-        await page.request.delete(`/api/events/${event.id}`);
-      }
-    });
-  }
-  // #993: a busy day on the month board shows what fits, measured, and no count.
-  test('the month board shows as many of a busy day\'s events as fit, and no "+N more"', async ({ page }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await login(page);
-    const d = new Date();
-    const made: string[] = [];
-    test.setTimeout(150_000);
-    // Within the events limit (30 a minute), and far more than a month cell holds.
-    for (let i = 0; i < 16; i++) {
-      const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 6 + Math.floor(i / 2), (i % 2) * 30);
-      const res = await postEvent(page, { title: `Crowded ${i + 1}`, startTime: start.toISOString(), endTime: new Date(start.getTime() + 20 * 60_000).toISOString(), allDay: false, createdBy: getSeededParentId() });
-      expect(res.status()).toBe(201);
-      made.push((await res.json()).id);
-    }
-    const layout = await (await page.request.post('/api/layouts', { data: { name: `Crowded e2e ${Date.now()}`, widgets: TODAY_TEMPLATE.widgets, view: 'calendar' } })).json();
-    try {
-      await page.route('**/api/weather*', (route) => route.fulfill({ json: WEATHER }));
-      await page.goto(`/d/${layout.slug}`);
-      await page.locator('[data-board-week]').waitFor({ timeout: 60_000 });
-      await page.locator('[data-board-switch="month"]').click();
-      const cell = page.locator('[data-board-month] [data-board-today]');
-      await expect(cell).toHaveCount(1);
-      await page.waitForTimeout(500);
-      const m = await cell.evaluate((el) => {
-        const c = el.getBoundingClientRect();
-        const lines = [...el.children].slice(1) as HTMLElement[];
-        return {
-          text: el.textContent ?? '',
-          shown: lines.length,
-          inside: lines.every((l) => { const r = l.getBoundingClientRect(); return r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5; }),
-          board: document.querySelector('[data-calendar-board]')?.textContent ?? '',
-        };
-      });
-      expect(m.board, 'no "more" count on the board').not.toMatch(/\+\s*\d+|\bmore\b/i);
-      expect(m.shown, 'some of the day is shown').toBeGreaterThan(0);
-      expect(m.shown).toBeLessThan(16);
-      expect(m.inside, 'every line shown sits fully inside its day').toBe(true);
-    } finally {
-      await deleteLayout(page, layout.id);
-      for (const id of made) await page.request.delete(`/api/events/${id}`);
     }
   });
 });

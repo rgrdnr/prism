@@ -47,9 +47,10 @@
  */
 
 import { test, expect, Page, type Locator } from '@playwright/test';
-import { execSync } from 'child_process';
+import { runTestDb } from './helpers/testDb';
 import { loginViaAPI, verifySettingsPinViaAPI } from './helpers/auth';
 import { resetAll } from './helpers/reset';
+import { waitForQuiet } from './helpers/network';
 
 /**
  * Pull a seeded parent's name directly from the DB.
@@ -60,14 +61,11 @@ import { resetAll } from './helpers/reset';
  * DB sidesteps the issue and keeps the parent's name out of the test source.
  *
  * Two execution paths (matching the pattern in reverse-proxy.spec.ts):
- *   - Local: docker exec into prism-db.
+ *   - Local: DATABASE_URL or E2E_DB_CONTAINER, never a default (#1360).
  *   - CI: postgres is a service container on localhost; use DATABASE_URL.
  */
 function getSeededParentName(): string {
-  const cmd = process.env.DATABASE_URL
-    ? `psql "${process.env.DATABASE_URL}" -At -c "SELECT name FROM users WHERE role = 'parent' ORDER BY created_at LIMIT 1"`
-    : `docker exec prism-db psql -U prism -d ${process.env.E2E_DB_NAME || 'prism'} -At -c "SELECT name FROM users WHERE role = 'parent' ORDER BY created_at LIMIT 1"`;
-  const out = execSync(cmd, { encoding: 'utf-8' }).trim();
+  const out = runTestDb("SELECT name FROM users WHERE role = 'parent' ORDER BY created_at LIMIT 1", { tuplesOnly: true });
   if (!out) throw new Error('No seeded parent in DB — did seeds run?');
   return out;
 }
@@ -80,8 +78,8 @@ function dynamicMasks(page: Page) {
     page.locator('[data-widget="Weather"]'),
     page.locator('[data-widget="Photo"]'),
     // The wall's Menu tab shrinks to a nub after 8 quiet seconds (#989), so a
-    // shot catches either state. The dock spec measures its place, size and
-    // contrast instead.
+    // shot catches either state; expectPainted() pins its width so this mask
+    // is one size. The dock spec measures its place, size and contrast instead.
     page.locator('[data-dock-menu]'),
   ];
 }
@@ -122,6 +120,11 @@ async function setClientFlags(
 async function expectPainted(page: Page, marker?: Locator) {
   await page.waitForFunction(() => (document.body?.innerText ?? '').trim().length > 40, null, { timeout: 30000 });
   if (marker) await expect(marker).toBeVisible({ timeout: 30000 });
+  // The Menu tab's button is 96px wide while the tab is a nub and 140px while
+  // it is full, and it shrinks after 8 quiet seconds, so how long the page took
+  // to load decided the size of its mask. Pinned on the page, not through the
+  // screenshot's `style` option: masks are placed before that style applies.
+  await page.addStyleTag({ content: '[data-dock-menu] { width: 140px !important; }' });
 }
 
 /**
@@ -216,7 +219,7 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme });
       await loginViaAPI(page, parentName);
       await page.goto('/');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.waitForTimeout(800); // let theme + seasonal vars settle
 
       await expectPainted(page, page.locator('.widget-cell').first());
@@ -231,7 +234,7 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme, perfMode: true });
       await loginViaAPI(page, parentName);
       await page.goto('/');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.waitForTimeout(800);
 
       await expectPainted(page, page.locator('.widget-cell').first());
@@ -246,7 +249,7 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme });
       await loginViaAPI(page, parentName);
       await page.goto('/calendar');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.waitForTimeout(800);
 
       await expectPainted(page, page.getByRole('button', { name: 'Add Event' }));
@@ -258,7 +261,7 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme });
       await verifySettingsPinViaAPI(page, parentName);
       await page.goto('/settings');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.waitForTimeout(800);
 
       await expectPainted(page);
@@ -270,7 +273,7 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme });
       await verifySettingsPinViaAPI(page, parentName);
       await page.goto('/settings?section=integrations');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       // Wait for the /api/integrations/status fetch + /api/photo-sources
       // fetch to settle so the cards render their final descriptions.
       await page.waitForTimeout(1200);
@@ -331,7 +334,7 @@ test.describe('Visual regression', () => {
         });
         await loginViaAPI(page, parentName);
         await page.goto('/calendar');
-        await page.waitForLoadState('networkidle');
+        await waitForQuiet(page);
         await page.waitForTimeout(800);
 
         await expectPainted(page, page.getByRole('button', { name: 'Add Event' }));
@@ -353,7 +356,7 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme });
       await loginViaAPI(page, parentName);
       await page.goto('/calendar');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.click('button:has-text("Add Event")');
       // Modal is portal-rendered; wait for its title rather than a specific selector.
       await page.waitForSelector('text=/Add Event|New Event/i', { timeout: 5000 });
@@ -384,7 +387,7 @@ test.describe('Visual regression', () => {
         // SettingsView selects the section from `?section=`, not the hash —
         // `/settings#family` just renders the default section.
         await page.goto(`/settings?section=${section}`);
-        await page.waitForLoadState('networkidle');
+        await waitForQuiet(page);
         await page.waitForTimeout(800);
 
         await expectPainted(page, page.getByRole('heading', { name: SECTION_HEADINGS[section] }));
@@ -406,7 +409,7 @@ test.describe('Visual regression', () => {
       await setCalendarPrefs(page, { viewType: 'agenda', displayMode: 'inline' });
       await loginViaAPI(page, parentName);
       await page.goto('/calendar');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.waitForTimeout(800);
 
       await expectPainted(page);
@@ -425,7 +428,7 @@ test.describe('Visual regression', () => {
       test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a synthetic-seed DB');
       await setClientFlags(page, { theme });
       await page.goto('/');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.waitForTimeout(600);
 
       await expectPainted(page);
@@ -439,7 +442,7 @@ test.describe('Visual regression', () => {
       test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a synthetic-seed DB');
       await setClientFlags(page, { theme });
       await page.goto('/');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       // Sign in lives on the dock (#922). On the wall the dock rests as a
       // Menu word, so open it first when it is folded away.
       const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
@@ -463,6 +466,27 @@ test.describe('Visual regression', () => {
       // day with the clock held still. A solid backdrop leaves only the panel.
       await page.addStyleTag({ content: '[data-testid="pin-modal"] { background: #000 !important; }' });
       await expect(panel).toHaveScreenshot(`pin-modal-${theme}.png`, SCREENSHOT_OPTIONS);
+    });
+
+    // More's three groups each sit in a panel of their own, and Feedback
+    // sits beside Help (#1311). Same gate as the PIN modal: signed out, the
+    // panel offers Sign in, and the seeded install is what it shows.
+    test(`More panel - ${theme}`, async ({ page }) => {
+      test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a synthetic-seed DB');
+      await setClientFlags(page, { theme });
+      await page.goto('/');
+      await waitForQuiet(page);
+      const more = page.locator('[data-dock-more]');
+      if (!(await more.isVisible())) await page.locator('[data-dock-menu]').click();
+      await more.click();
+      const panel = page.locator('[data-dock-more-panel]');
+      await expect(panel).toBeVisible();
+      await expect(panel.locator('[data-dock-feedback]')).toBeVisible();
+      await page.waitForTimeout(400);
+      // Square corners, so nothing of the live dashboard behind the dialog
+      // shows at its edges (the same reason as the PIN modal above).
+      await page.addStyleTag({ content: '[data-dock-more-panel] { border-radius: 0 !important; }' });
+      await expect(panel).toHaveScreenshot(`more-panel-${theme}.png`, SCREENSHOT_OPTIONS);
     });
   }
 });

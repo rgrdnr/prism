@@ -29,8 +29,11 @@ import { useConfirmDialog } from '@/lib/hooks/useConfirmDialog';
 import { useRemoveBirthday } from './useRemoveBirthday';
 import type { useDashboardData } from './useDashboardData';
 import { useMobileCardOrder, useHiddenCards } from './useMobileCardOrder';
+import { PhoneCardsSheet } from './PhoneCardsSheet';
+import { PHONE_CARDS_EVENT, PHONE_REORDER_EVENT } from '@/lib/constants/dock';
 import { useBusTracking } from '@/lib/hooks/useBusTracking';
-import { pickShownTrack, useBusLive } from '@/lib/hooks/useBusLive';
+import { isTrackLive, pickShownTrack, useBusLive } from '@/lib/hooks/useBusLive';
+import { BusLiveView } from '@/components/widgets/bus/BusLiveView';
 import { useNow } from '@/lib/hooks/useNow';
 import {
   WeatherCard, ClockCard, CalendarCard, ChoresCard, TasksCard,
@@ -85,8 +88,21 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
   // As on the bus widget: with a live provider, today's trip on an open route
   // stands in for the email view, before it starts and once it is done.
   const liveBus = pickShownTrack(busLive.tracks, busRoutes.map((r) => r.id), busLive.provider, now.getTime() + busLive.clockOffsetMs);
-  const [hiddenCards] = useHiddenCards();
+  // While the bus is moving, the card shows it on a small map and a tap opens
+  // the full one (#1416). A trip waiting to start or done keeps the summary.
+  const busMoving = liveBus !== null && isTrackLive(liveBus, now.getTime() + busLive.clockOffsetMs);
+  const [busOpen, setBusOpen] = useState(false);
+  const openBus = useCallback(() => setBusOpen(true), []);
+  const busMap = useMemo(
+    () => ({ clockOffsetMs: busLive.clockOffsetMs, mapStyle: busLive.mapStyle, camera: busLive.camera }),
+    [busLive.clockOffsetMs, busLive.mapStyle, busLive.camera],
+  );
+  const [hiddenCards, setHiddenCards] = useHiddenCards();
   const [reorderMode, setReorderMode] = useState(false);
+  const [cardsOpen, setCardsOpen] = useState(false);
+  const toggleCard = useCallback((id: string) => {
+    setHiddenCards((prev) => (prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id]));
+  }, [setHiddenCards]);
   // Birthdays has no page of its own, so its card opens the full widget here.
   const [birthdaysOpen, setBirthdaysOpen] = useState(false);
   const openBirthdays = useCallback(() => setBirthdaysOpen(true), []);
@@ -94,17 +110,25 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
   const removeBirthday = useRemoveBirthday(confirm);
 
   const { pullDistance, refreshing } = usePullToRefresh();
-  const { layout } = useMobileLayout();
+  const { layout, setLayout } = useMobileLayout();
 
-  // Listen for reorder mode toggle from FAB
+  // More > This phone > Cards and Reorder (#1354), sent once More has closed.
   useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      setReorderMode(detail?.active ?? false);
+    const reorder = (e: Event) => setReorderMode((e as CustomEvent).detail?.active ?? false);
+    const cards = () => setCardsOpen(true);
+    window.addEventListener(PHONE_REORDER_EVENT, reorder);
+    window.addEventListener(PHONE_CARDS_EVENT, cards);
+    return () => {
+      window.removeEventListener(PHONE_REORDER_EVENT, reorder);
+      window.removeEventListener(PHONE_CARDS_EVENT, cards);
     };
-    window.addEventListener('prism:mobile-reorder', handler);
-    return () => window.removeEventListener('prism:mobile-reorder', handler);
   }, []);
+
+  // The same hidden list and layout the dashboard draws from, so a tap shows
+  // at once and Done only closes the sheet.
+  const cardsSheet = (
+    <PhoneCardsSheet open={cardsOpen} onOpenChange={setCardsOpen} hidden={hiddenCards} onToggle={toggleCard} layout={layout} onLayout={setLayout} />
+  );
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
@@ -135,8 +159,8 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
     photos: <PhotosTile />,
     recipes: <RecipesTile />,
     planner: <PlannerTile />,
-    busTracking: <BusTrackingTile routes={busRoutes} live={liveBus} provider={busLive.provider} />,
-  }), [data, busRoutes, liveBus, busLive.provider, openBirthdays]);
+    busTracking: <BusTrackingTile routes={busRoutes} live={liveBus} provider={busLive.provider} onOpen={busMoving ? openBus : undefined} />,
+  }), [data, busRoutes, liveBus, busLive.provider, openBirthdays, busMoving, openBus]);
 
   const cardMap: Record<string, React.ReactNode> = useMemo(() => ({
     weather: <WeatherCard data={data.weather} />,
@@ -153,8 +177,13 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
     photos: <PhotosCard />,
     recipes: <RecipesCard />,
     planner: <PlannerCard />,
-    busTracking: <BusTrackingCard routes={busRoutes} live={liveBus} provider={busLive.provider} />,
-  }), [data, busRoutes, liveBus, busLive.provider, openBirthdays]);
+    busTracking: (
+      <BusTrackingCard
+        routes={busRoutes} live={liveBus} provider={busLive.provider}
+        liveMap={busMoving ? busMap : undefined} onOpen={busMoving ? openBus : undefined}
+      />
+    ),
+  }), [data, busRoutes, liveBus, busLive.provider, openBirthdays, busMoving, busMap, openBus]);
 
   const cardHasContent: Record<string, boolean> = useMemo(() => ({
     weather: !data.weather.loading && !!data.weather.data,
@@ -181,9 +210,22 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
 
   if (reorderMode) {
     return (
-      <div className="p-4 pb-24 space-y-3 max-w-lg mx-auto">
-        <div className="text-center text-sm text-muted-foreground py-2">
-          Drag cards to reorder
+      <div className="p-4 pb-24 space-y-3 max-w-lg mx-auto" data-mobile-reorder>
+        {/* Done sits above the dock while reordering (#1354). */}
+        <div
+          className="fixed inset-x-2 z-40 flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-2 shadow-lg"
+          style={{ bottom: 'calc(var(--nav-bottom, 0px) + 0.5rem)' }}
+          data-reorder-done-bar
+        >
+          <span className="text-sm text-muted-foreground">Drag cards to reorder</span>
+          <button
+            type="button"
+            onClick={() => setReorderMode(false)}
+            className="min-h-[44px] rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground"
+            data-reorder-done
+          >
+            Done
+          </button>
         </div>
         <DndContext
           sensors={sensors}
@@ -199,6 +241,7 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
             ))}
           </SortableContext>
         </DndContext>
+        {cardsSheet}
       </div>
     );
   }
@@ -229,8 +272,6 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
           data-mobile-cards
           style={{
             height: `calc(100dvh - 112px - ${showIndicator ? (refreshing ? 48 : pullDistance * 0.5) : 0}px)`,
-            transform: pullDistance > 0 ? `translateY(${pullDistance * 0.4}px)` : undefined,
-            transition: pullDistance > 0 ? 'none' : undefined,
           }}
         >
           <div
@@ -247,7 +288,6 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
         <div
           className="p-4 pb-24 space-y-3 max-w-lg mx-auto"
           data-mobile-cards
-          style={pullDistance > 0 ? { transform: `translateY(${pullDistance * 0.4}px)`, transition: 'none' } : undefined}
         >
           {visibleOrder.map((id) => (
             <div key={id}>{cardMap[id]}</div>
@@ -271,6 +311,18 @@ export const MobileDashboard = memo(function MobileDashboard({ data }: MobileDas
           </div>
         </DialogContent>
       </Dialog>
+      <Dialog open={busOpen && busMoving} onOpenChange={setBusOpen}>
+        {/* An explicit height, so the map has room to lay out (#1416). */}
+        <DialogContent className="h-[80dvh] flex flex-col p-4 pt-10" data-bus-sheet>
+          <DialogTitle className="sr-only">{liveBus?.routeLabel ?? 'Bus'}</DialogTitle>
+          {liveBus && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <BusLiveView track={liveBus} speedUnit={busLive.speedUnit} clockOffsetMs={busLive.clockOffsetMs} mapStyle={busLive.mapStyle} camera={busLive.camera} />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+      {cardsSheet}
       <ConfirmDialog {...confirmDialogProps} />
     </MobileLayoutProvider>
   );

@@ -45,7 +45,7 @@ export interface Layout {
   orientation: string;
   fontScale: number | null;
   /** How it is drawn (#907): the widget grid, or Today, one scene over the photo. */
-  view?: 'grid' | 'today' | 'calendar';
+  view?: 'grid' | 'today';
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
@@ -120,7 +120,9 @@ export function useLayouts(): UseLayoutsResult {
         }
         return { ...l, widgets };
       });
-      setLayouts(normalized);
+      // Fetched again unchanged (the dashboard refreshes them, #1346), the
+      // same list is kept, so nothing that shows them redraws for nothing.
+      setLayouts((prev) => (JSON.stringify(prev) === JSON.stringify(normalized) ? prev : normalized));
     } catch (err) {
       console.error('Error fetching layouts:', err);
       setError(err instanceof Error ? err.message : 'Failed to fetch layouts');

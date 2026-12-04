@@ -2,7 +2,7 @@
 
 import { tileAlign, type AlignSetting } from '@/lib/layout/tileAlign';
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, ViewTransition } from 'react';
-import { SCHEDULE_TRANSITION } from '@/lib/displays/screenSchedule';
+import { SCHEDULE_TRANSITION } from '@/lib/screenSwitches';
 import { WidgetBgOverrideProvider, WidgetEmptyReportContext } from '@/components/widgets/WidgetContainer';
 import { getWidgetStyle, getWidgetContentStyle, getTextColorClass, getWidgetOutlineClass } from './gridWidgetStyles';
 import { useSquareCells } from './useSquareCells';
@@ -353,7 +353,7 @@ export function CssGridDisplay({
               data-corner={corner}
               data-align-x={align?.x}
               data-align-y={align?.y}
-              data-fill={w.backgroundColor === 'glass' ? 'glass' : w.backgroundColor === 'transparent' ? 'none' : undefined}
+              data-fill={w.backgroundColor === 'glass' || w.backgroundColor === 'frosted' ? w.backgroundColor : w.backgroundColor === 'transparent' ? 'none' : undefined}
               data-faded={faded || undefined}
               data-hidden-empty={hiddenEmpty || undefined}
               aria-hidden={gone || undefined}

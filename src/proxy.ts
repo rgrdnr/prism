@@ -4,6 +4,7 @@ import { validateSession } from '@/lib/auth/session';
 import { isExternalRequest, isLanOnlyPath } from '@/lib/network/externalAccess';
 import { validateApiToken } from '@/lib/auth/apiTokens';
 import { buildFramePolicy } from '@/lib/utils/securityHeaders';
+import { applyApiCachePolicy } from '@/lib/api/cachePolicy';
 
 /**
  * Paths that stay reachable with the authentication wall on (#339). Without
@@ -156,6 +157,7 @@ export async function proxy(request: NextRequest) {
   applyRuntimeFramePolicy(response);
 
   const { pathname } = request.nextUrl;
+  applyApiCachePolicy(pathname, response.headers);
 
   // Home-network-only features (TV favorites) don't exist for callers coming in
   // through the Cloudflare Tunnel: their stream links point at private

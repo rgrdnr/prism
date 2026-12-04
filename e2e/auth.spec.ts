@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { loginViaAPI, loginViaUI, logout, getFirstParent, getFirstChild, FamilyMember } from './helpers/auth';
+import { loginViaAPI, loginViaUI, logout, dockSignButton, getFirstParent, getFirstChild, FamilyMember } from './helpers/auth';
 import { resetAll } from './helpers/reset';
+import { waitForQuiet } from './helpers/network';
 
 const MODAL_SELECTOR = '[data-testid="pin-modal"]';
 
@@ -22,9 +23,9 @@ test.describe('Authentication', () => {
 
   test('PIN pad opens when clicking Log in', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
-    await page.click('button[aria-label="Log in"]');
+    await dockSignButton(page).click();
 
     // QuickPinModal overlay should appear
     const modal = page.locator(MODAL_SELECTOR);
@@ -36,9 +37,9 @@ test.describe('Authentication', () => {
 
   test('PIN pad closes when clicking overlay background', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
-    await page.click('button[aria-label="Log in"]');
+    await dockSignButton(page).click();
     const modal = page.locator(MODAL_SELECTOR);
     await expect(modal).toBeVisible({ timeout: 5000 });
 
@@ -52,15 +53,15 @@ test.describe('Authentication', () => {
   test('parent login via UI with correct PIN succeeds', async ({ page }) => {
     await loginViaUI(page, parent.name);
 
-    // After login, the Log out button should appear
-    await expect(page.locator('button[aria-label="Log out"]')).toBeVisible({ timeout: 5000 });
+    // After login, the dock's sign button names who is signed in
+    await expect(dockSignButton(page)).toHaveText(parent.name, { timeout: 5000 });
   });
 
   test('incorrect PIN shows error', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
-    await page.click('button[aria-label="Log in"]');
+    await dockSignButton(page).click();
 
     const modal = page.locator(MODAL_SELECTOR);
     await expect(modal).toBeVisible({ timeout: 5000 });
@@ -78,13 +79,71 @@ test.describe('Authentication', () => {
     await expect(modal.locator('.text-destructive')).toBeVisible({ timeout: 5000 });
   });
 
+  // #1197: a passcode is typed on the pad's letters, which widen the card.
+  test('a child with a passcode signs in on the letter pad', async ({ page }) => {
+    const PIN = process.env.E2E_PIN || '1234';
+    await loginViaAPI(page, parent.name);
+    const fam = await (await page.request.get('/api/family')).json();
+    const kid = ((fam.members ?? fam) as Array<{ id: string; name: string; pinLength?: number }>).find((m) => m.name === child.name)!;
+    const set = (data: Record<string, unknown>) => page.request.patch(`/api/family/${kid.id}`, { data });
+    expect((await set({ pinKind: 'passcode', pinLength: 6, pin: 'kite42' })).ok()).toBe(true);
+    try {
+      await logout(page);
+      await page.goto('/');
+      await dockSignButton(page).click();
+      const modal = page.locator(MODAL_SELECTOR);
+      await expect(modal).toBeVisible({ timeout: 5000 });
+      await modal.locator(`button:has-text("${child.name}")`).click();
+
+      await modal.getByRole('button', { name: 'Letters' }).click();
+      const letters = modal.locator('[data-pin-letters]');
+      await expect(letters).toBeVisible();
+      // Measured on the wall and on a phone (#1425): every key at least 40px
+      // tall, and the whole card on screen with nothing to scroll.
+      for (const size of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+        await page.setViewportSize(size);
+        const m = await modal.evaluate((el) => {
+          const card = (el.querySelector('[data-pin-letters]') as HTMLElement).closest('.bg-card')!.getBoundingClientRect();
+          const pad = el.querySelector('[data-pin-letters]')!.getBoundingClientRect();
+          const keys = [...el.querySelectorAll('[data-pin-letters] button')].map((b) => b.getBoundingClientRect());
+          return {
+            inside: pad.left >= card.left - 0.5 && pad.right <= card.right + 0.5,
+            onScreen: card.top >= 0 && card.bottom <= window.innerHeight,
+            narrowest: Math.min(...keys.map((k) => k.width)),
+            lowest: Math.min(...keys.map((k) => k.height)),
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+          };
+        });
+        const at = `at ${size.width}x${size.height}`;
+        expect(m.inside, `the letters fit in the card ${at}`).toBe(true);
+        expect(m.onScreen, `the card is on screen ${at}`).toBe(true);
+        expect(m.narrowest, `a letter key is wide enough to tap ${at}`).toBeGreaterThanOrEqual(30);
+        expect(m.lowest, `and tall enough ${at}`).toBeGreaterThanOrEqual(40);
+        expect(m.overflow, `nothing scrolls sideways ${at}`).toBeLessThanOrEqual(0);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+
+      for (const ch of ['k', 'i', 't', 'e']) await modal.getByRole('button', { name: ch, exact: true }).click();
+      await modal.getByRole('button', { name: 'Numbers' }).click();
+      for (const d of ['4', '2']) await modal.getByRole('button', { name: d, exact: true }).click();
+      await expect(dockSignButton(page)).toHaveText(child.name, { timeout: 10_000 });
+    } finally {
+      // The child's own PIN goes back whatever happened above, and at its
+      // own length: a retry after a failed restore would otherwise read the
+      // passcode's 6 and leave every later child sign-in failing.
+      await logout(page).catch(() => undefined);
+      await loginViaAPI(page, parent.name);
+      expect((await set({ pinKind: 'digits', pinLength: PIN.length, pin: PIN })).ok()).toBe(true);
+    }
+  });
+
   test('child login via API succeeds', async ({ page }) => {
     await loginViaAPI(page, child.name);
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
-    // Child should be logged in — Log out button visible
-    await expect(page.locator('button[aria-label="Log out"]')).toBeVisible({ timeout: 5000 });
+    // The dock's sign button names the child
+    await expect(dockSignButton(page)).toHaveText(child.name, { timeout: 5000 });
   });
 });
 

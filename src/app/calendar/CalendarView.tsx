@@ -471,7 +471,7 @@ function CalendarViewHydrated() {
                 ) : undefined}
                 onReset={() => {
                   setDisplayMode('inline');
-                  setWeeksBordered(false);
+                  setWeeksBordered(true);
                   setHideWeekends(false);
                   setShowNotes(false);
                   setMergedView(false);
@@ -479,13 +479,19 @@ function CalendarViewHydrated() {
                 }}
               />
             </div>
-            {/* One Add pill (#879); Manage calendars lives in the menu. */}
+            {/* One Add pill (#879), the height of the header's other
+                buttons; Manage calendars lives in the menu. */}
             {!isMobile && (
-              <Button onClick={handleAddWithAuth} className="min-h-[44px] px-5" data-calendar-add-pill>
+              <Button size="sm" onClick={handleAddWithAuth} className="h-9" data-calendar-add-pill>
                 <Plus className="h-4 w-4" />{t('toolbar.addEvent')}
               </Button>
             )}
           </>}
+          // A phone hides the view options, so Manage calendars sits in the
+          // header's menu instead (#1314).
+          overflow={isMobile ? [
+            { label: t('toolbar.manageCalendars'), icon: CalendarCog, onClick: () => setShowManageCalendars(true) },
+          ] : undefined}
         />
 
         {!isMobile && calendarGroups.length > 0 && (
@@ -578,6 +584,7 @@ function CalendarViewHydrated() {
                 <AgendaView
                   events={visibleEvents}
                   days={30}
+                  bordered={weeksBordered}
                   onEventClick={setSelectedEvent}
                   displayMode={displayMode}
                   bucketsByDate={overlaysActive ? filteredBucketsByDate : undefined}

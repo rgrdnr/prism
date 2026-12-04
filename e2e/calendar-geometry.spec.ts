@@ -1,5 +1,7 @@
 import { test, expect, type Page, type TestInfo, type BrowserType } from '@playwright/test';
 import { getSeededParentId } from './helpers/auth';
+import { waitForQuiet } from './helpers/network';
+import { runSQL } from './helpers/reset';
 
 /**
  * Geometry checks for the calendar grid.
@@ -31,9 +33,10 @@ async function openCalendar(page: Page, mode: 'cards' | 'inline', view = 'multiW
   await page.addInitScript(([m, v]) => {
     localStorage.setItem('prism-calendar-view-type', v as string);
     localStorage.setItem('prism-calendar-display-mode', m as string);
-    localStorage.setItem('prism-calendar-bordered', 'true');
+    localStorage.setItem('prism-calendar-grid-lines', 'true');
   }, [mode, view]);
-  await page.goto('/calendar', { waitUntil: 'networkidle' });
+  await page.goto('/calendar');
+  await waitForQuiet(page);
   await page.waitForSelector('[data-spanning-events]', { timeout: 30000 });
   await page.waitForTimeout(1500);
 }
@@ -321,13 +324,26 @@ async function postEvent(page: Page, data: Record<string, unknown>) {
 }
 
 /**
- * A day this month for a test to fill with its own events, clear of anything
- * the seed put near it. The seed places events relative to the day it runs, so
- * a fixed date (the 12th) collided with them some days and the busy day held
- * more than the test made (#1102). Days far from today come first, and one is
- * taken only if no seeded event touches that date in any zone CI uses: Tokyo's
- * day starts at 15:00 UTC the day before, Chicago's ends at 06:00 UTC the day
- * after. Returns the day of the month.
+ * Noon UTC on 15 March 2031: the same date in every zone CI uses (Tokyo,
+ * Chicago, UTC), years past the seed's dated events, so only its weekly ones
+ * are there. The busy-day tests fix the browser clock here. On the real clock
+ * they needed a free day this month, and late in a month the seed can cover
+ * every day (it did on 2026-11-30). A fixed date, not one that moves with the
+ * clock, so the month's shape, and so every cell's height, is the same on
+ * every run.
+ */
+function farMidMonth(): Date {
+  return new Date(Date.UTC(2031, 2, 15, 12));
+}
+
+/**
+ * A day of `now`'s month for a test to fill with its own events, as clear as
+ * possible of seeded ones. The seed places events relative to the day it runs,
+ * so a fixed date collided with them some days (#1102). A seeded event counts
+ * against a day if it touches that date in any zone CI uses: Tokyo's day
+ * starts at 15:00 UTC the day before, Chicago's ends at 06:00 UTC the day
+ * after. Callers pass farMidMonth(), where only weekly events remain, and
+ * count any that are left. Returns the day of the month.
  */
 async function quietDay(page: Page, now: Date): Promise<number> {
   const y = now.getFullYear();
@@ -342,17 +358,19 @@ async function quietDay(page: Page, now: Date): Promise<number> {
   const busy = (d: number) => {
     const a = Date.UTC(y, m, d - 1, 15);
     const b = Date.UTC(y, m, d + 1, 6);
-    return events.some((e) => {
+    return events.filter((e) => {
       const s = new Date(e.startTime).getTime();
       const t = new Date(e.endTime ?? e.startTime).getTime();
       return s < b && t > a;
-    });
+    }).length;
   };
+  // The quietest day, nearest `now`'s day on a tie. The first and last
+  // days are left out: in another zone they belong to the next or last month.
   const today = now.getDate();
-  const days = Array.from({ length: last - 3 }, (_, i) => i + 2).sort((p, q) => Math.abs(q - today) - Math.abs(p - today));
-  const day = days.find((d) => !busy(d));
-  expect(day, 'premise: some day this month is free of seeded events').toBeDefined();
-  return day!;
+  const near = Array.from({ length: last - 3 }, (_, i) => i + 2)
+    .map((d) => ({ d, n: busy(d) }))
+    .sort((p, q) => p.n - q.n || Math.abs(p.d - today) - Math.abs(q.d - today));
+  return near[0]!.d;
 }
 
 async function openCalendarView(page: Page, view: string) {
@@ -361,7 +379,8 @@ async function openCalendarView(page: Page, view: string) {
     expect(login.ok(), 'precondition: login must succeed before measuring').toBe(true);
   }
   await page.addInitScript((v) => localStorage.setItem('prism-calendar-view-type', v), view);
-  await page.goto('/calendar', { waitUntil: 'networkidle' });
+  await page.goto('/calendar');
+  await waitForQuiet(page);
   await page.getByRole('button', { name: 'Add Event' }).waitFor({ timeout: 30_000 });
   await page.waitForTimeout(1500);
 }
@@ -405,7 +424,8 @@ for (const pointer of POINTERS) {
         expect(zoomed.ok(), 'precondition: page zoom saved').toBe(true);
         for (const view of WIDGET_VIEWS) {
           await page.addInitScript((v) => localStorage.setItem('prism-calendar-view', v), view);
-          await page.goto(`/d/${layout.slug}`, { waitUntil: 'networkidle' });
+          await page.goto(`/d/${layout.slug}`);
+  await waitForQuiet(page);
           const cell = page.locator('.widget-cell[data-widget="calendar"]');
           await cell.waitFor({ timeout: 60_000 });
           await page.waitForTimeout(1500);
@@ -436,38 +456,46 @@ for (const pointer of POINTERS) {
 test.describe('3 Months folds a busy day', () => {
   test('at 1080p and 720p a busy day shows "+N" and keeps every event inside its cell', async ({ playwright }, info) => {
     test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a fresh-seeded DB');
-    test.setTimeout(180_000);
+    test.setTimeout(300_000);
     const parentId = getSeededParentId();
-    // One set of events for both sizes: creating events is rate limited per user.
     const { browser, page } = await pointerPage(playwright, info, 1, { width: 1920, height: 1080 });
     const login = await page.request.post('/api/auth/login', { data: { userId: parentId, pin: PIN } });
     expect(login.ok(), 'precondition: login must succeed').toBe(true);
-    // A day of the current month is always in the middle mini month. Six is
-    // more than a 1080p cell holds (four) and needs no other events that day.
-    const now = new Date();
-    const dom = await quietDay(page, now);
-    const busyDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(dom).padStart(2, '0')}`;
+    // Each size on a fixed far clock, so its month, and so every cell's height,
+    // is the same on every run, and the busy day (a day of the middle mini
+    // month, the quietest there) holds only this test's six events (#1414).
+    // 1080p on farMidMonth(), a six-week month: the case seen folding there.
+    // 720p on April 2031, a five-week month whichever day the week starts on:
+    // a six-week month at 720p leaves a day no room for even the "+N" row.
+    const cases = [
+      { width: 1920, height: 1080, T: farMidMonth() },
+      { width: 1280, height: 720, T: new Date(Date.UTC(2031, 3, 15, 12)) },
+    ];
     const created: string[] = [];
     try {
-      for (let i = 0; i < 6; i++) {
-        // In UTC, 07:00-12:30 on a day is that day in every zone CI uses: the
-        // runner and server in Tokyo, the browser in Chicago or Tokyo.
-        const start = new Date(Date.UTC(now.getFullYear(), now.getMonth(), dom, 7 + i));
-        const res = await postEvent(page, {
-          title: `Busy day e2e ${i + 1}`,
-          startTime: start.toISOString(),
-          endTime: new Date(start.getTime() + 30 * 60_000).toISOString(),
-          allDay: false,
-          createdBy: parentId,
-        });
-        expect(res.status()).toBe(201);
-        created.push((await res.json()).id);
-      }
-      for (const [width, height] of [[1920, 1080], [1280, 720]] as const) {
+      for (const [n, { width, height, T }] of cases.entries()) {
+        const now = new Date(T.getUTCFullYear(), T.getUTCMonth(), 15, 12);
+        const dom = await quietDay(page, now);
+        const busyDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(dom).padStart(2, '0')}`;
+        for (let i = 0; i < 6; i++) {
+          // In UTC, 07:00-12:30 on a day is that day in every zone CI uses: the
+          // runner and server in Tokyo, the browser in Chicago or Tokyo.
+          const start = new Date(Date.UTC(now.getFullYear(), now.getMonth(), dom, 7 + i));
+          const res = await postEvent(page, {
+            title: `Busy day e2e ${i + 1}`,
+            startTime: start.toISOString(),
+            endTime: new Date(start.getTime() + 30 * 60_000).toISOString(),
+            allDay: false,
+            createdBy: parentId,
+          });
+          expect(res.status()).toBe(201);
+          created.push((await res.json()).id);
+        }
+        if (n === 0) await page.clock.install({ time: T });
+        else await page.clock.setSystemTime(T);
         await page.setViewportSize({ width, height });
         await openCalendarView(page, 'threeMonth');
-        // Found by date, not by title: at 720p the cell shows one event, and a
-        // seeded event that sorts first (all-day, or earlier) may take that spot.
+        // Found by date, not by title: a day at 720p may show no event at all.
         const day = page.locator(`[data-three-month-day="${busyDate}"]`);
         await expect(day, `${width}x${height}: the busy day`).toHaveCount(1);
         // The cell is drawn before its events arrive: wait for the fold, or
@@ -485,6 +513,7 @@ test.describe('3 Months folds a busy day', () => {
             triggerFont: trigger ? parseFloat(getComputedStyle(trigger).fontSize) : 0,
             chips: chips.length,
             chipHeight: chips.length ? Math.max(...chips.map((c) => c.height)) : 0,
+            gap: trigger?.parentElement?.parentElement ? parseFloat(getComputedStyle(trigger.parentElement.parentElement).rowGap) || 0 : 0,
             spill: [...chips, ...(t ? [t] : [])].filter((c) => c.bottom > r.bottom + 0.5 || c.right > r.right + 0.5).length,
             free: t && list ? list.bottom - t.bottom : 0,
           };
@@ -494,11 +523,12 @@ test.describe('3 Months folds a busy day', () => {
         expect(box.name, `${at}: the short label keeps its full accessible name`).toMatch(/\d/);
         expect(box.triggerFont, `${at}: +N at the floor`).toBeGreaterThanOrEqual(13.95);
         expect(box.spill, `${at}: nothing drawn past the cell`).toBe(0);
-        // Shown plus folded is every event that day (6 added, plus any seeded).
-        expect(box.chips + Number(box.label!.slice(1))).toBeGreaterThanOrEqual(6);
+        // Shown plus folded is every event that day: only the six added, the
+        // case that folded with room to spare (#1414).
+        expect(box.chips + Number(box.label!.slice(1)), `${at}: premise: the day holds only this test's events`).toBe(6);
         // Folding only when out of room: the space left under the trigger is
-        // less than one more event would need.
-        if (box.chips > 0) expect(box.free, `${at}: folded with room to spare`).toBeLessThan(box.chipHeight);
+        // less than one more event would need, its row and the gap above it.
+        if (box.chips > 0) expect(box.free, `${at}: folded with room to spare`).toBeLessThan(box.chipHeight + box.gap);
       }
     } finally {
       for (const id of created) await page.request.delete(`/api/events/${id}`);
@@ -522,9 +552,10 @@ test.describe('busy days page on the wall', () => {
     const { browser, page } = await pointerPage(playwright, info, 1, { width: 1920, height: 1080 });
     const login = await page.request.post('/api/auth/login', { data: { userId: parentId, pin: PIN } });
     expect(login.ok(), 'precondition: login must succeed').toBe(true);
-    // A day of the current month is always in the month grid. Each project
+    // A mid-month day is always in the month grid. Each project
     // runs in parallel against one database, so the titles carry its name.
-    const now = new Date();
+    const T = farMidMonth();
+    const now = new Date(T.getUTCFullYear(), T.getUTCMonth(), 15, 12);
     const dom = await quietDay(page, now);
     const busyDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(dom).padStart(2, '0')}`;
     const tag = info.project.name;
@@ -543,7 +574,7 @@ test.describe('busy days page on the wall', () => {
         expect(res.status()).toBe(201);
         created.push((await res.json()).id);
       }
-      await page.clock.install({ time: now });
+      await page.clock.install({ time: T });
       for (const mode of ['inline', 'cards'] as const) {
         await page.addInitScript((m) => {
           localStorage.setItem('prism-calendar-view', 'month');
@@ -551,7 +582,8 @@ test.describe('busy days page on the wall', () => {
         }, mode);
         // Every request settled before the pages are counted: a meal or a chore
         // for that day arriving later added a page mid-test (#1102).
-        await page.goto(`/d/${layout.slug}`, { waitUntil: 'networkidle' });
+        await page.goto(`/d/${layout.slug}`);
+        await waitForQuiet(page);
         const day = page.locator(`.widget-cell[data-widget="calendar"] [data-month-day="${busyDate}"]`);
         const label = day.locator('[data-day-page]');
         await expect(label, `${mode}: the busy day pages`).toHaveAttribute('data-day-page', /^1\/\d+$/, { timeout: 60_000 });
@@ -619,7 +651,7 @@ test.describe('Now & Next widget', () => {
         expect(res.status()).toBe(201);
         created.push((await res.json()).id);
       }
-      await page.clock.setFixedTime(T);
+      await page.clock.install({ time: T });
       await page.goto(`/d/${layout.slug}`, { waitUntil: 'load' });
       const cell = page.locator('.widget-cell[data-widget="nowNext"]');
       await expect(cell.locator('[data-now-next="now"]', { hasText: nowTitle })).toBeVisible({ timeout: 60_000 });
@@ -642,6 +674,107 @@ test.describe('Now & Next widget', () => {
       for (const id of created) await page.request.delete(`/api/events/${id}`);
       await page.request.delete(`/api/layouts/${layout.id}`);
       await browser.close();
+    }
+  });
+});
+
+/**
+ * The agenda widget opens at the next event (#1369). Same far date and noon
+ * UTC clock as Now & Next, with every event between 06:00 and 15:00 UTC, so
+ * "today" is one day in UTC and Chicago. A small tile: the list overflows, the
+ * event in progress is the top row, the ones that are over are dimmed above
+ * it and reached by scrolling up, and the list returns to the next event after
+ * a quiet spell and follows it when it ends.
+ */
+test.describe('agenda widget starts at the next event', () => {
+  test('the next event is the top row, past events dimmed above', async ({ page }, info) => {
+    test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a fresh-seeded DB');
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const parentId = getSeededParentId();
+    const login = await page.request.post('/api/auth/login', { data: { userId: parentId, pin: PIN } });
+    expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    const T = new Date('2028-03-15T12:00:00Z');
+    const at = (min: number) => new Date(T.getTime() + min * 60_000).toISOString();
+    // Each project runs in parallel against one database: own titles.
+    const tag = `${info.project.name} ${Date.now()}`;
+    const plan: Array<[string, number, number]> = [
+      [`Agenda e2e past 1 ${tag}`, -360, -330],
+      [`Agenda e2e past 2 ${tag}`, -300, -270],
+      [`Agenda e2e past 3 ${tag}`, -240, -210],
+      [`Agenda e2e past 4 ${tag}`, -180, -150],
+      [`Agenda e2e past 5 ${tag}`, -120, -90],
+      [`Agenda e2e now ${tag}`, -10, 20],
+      [`Agenda e2e later 1 ${tag}`, 60, 90],
+      [`Agenda e2e later 2 ${tag}`, 120, 150],
+      [`Agenda e2e later 3 ${tag}`, 180, 210],
+    ];
+    const created: string[] = [];
+    const layout = await (await page.request.post('/api/layouts', {
+      data: { name: `Agenda next e2e ${Date.now()}`, widgets: [
+        { i: 'calendar', x: 0, y: 0, w: 12, h: 10, visible: true },
+        { i: 'clock', x: 12, y: 0, w: 36, h: 32, visible: true },
+        { i: 'messages', x: 0, y: 10, w: 12, h: 22, visible: true },
+      ] },
+    })).json();
+    try {
+      for (const [title, start, end] of plan) {
+        const res = await postEvent(page, { title, startTime: at(start), endTime: at(end), allDay: false, createdBy: parentId });
+        expect(res.status()).toBe(201);
+        created.push((await res.json()).id);
+      }
+      await page.addInitScript(() => {
+        localStorage.setItem('prism-calendar-view', 'agenda');
+        localStorage.setItem('prism-calendar-display-mode', 'inline');
+      });
+      await page.clock.install({ time: T });
+      await page.goto(`/d/${layout.slug}`);
+      const list = page.locator('.widget-cell[data-widget="calendar"] [data-agenda-list]');
+      const row = (name: string) => list.locator('[data-scroll-anchor]').filter({ hasText: `${name} ${tag}` }).last();
+      await expect(row('Agenda e2e later 3')).toBeAttached({ timeout: 60_000 });
+      await page.clock.runFor(2_000);
+
+      // The top row: the other project's twin may sit level with ours, so
+      // read which row is at the top rather than assume it is ours.
+      const top = () => list.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll('[data-scroll-anchor]:not([data-scroll-anchor^="day-"])')];
+        const first = rows.find((r) => r.getBoundingClientRect().bottom > box.top + 1);
+        return first ? { text: first.textContent ?? '', offset: Math.abs(first.getBoundingClientRect().top - box.top) } : null;
+      });
+      const size = await list.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+      expect(size.scroll, 'premise: the list is longer than the widget').toBeGreaterThan(size.client);
+      await expect.poll(async () => (await top())?.offset ?? 99, 'a row sits exactly at the top').toBeLessThanOrEqual(1);
+      expect((await top())?.text, 'the event in progress is the top row').toContain('Agenda e2e now');
+
+      // Past events: dimmed, above the top, reached by scrolling up.
+      const past = row('Agenda e2e past 5');
+      await expect(past).toHaveAttribute('data-ended', 'true');
+      expect(Number(await past.evaluate((el) => getComputedStyle(el).opacity))).toBeLessThan(1);
+      const offset = (r: ReturnType<typeof row>) => r.evaluate((el) =>
+        el.getBoundingClientRect().top - el.closest('[data-agenda-list]')!.getBoundingClientRect().top);
+      expect(await offset(past), 'a past event sits above the top').toBeLessThan(0);
+      await list.hover();
+      await page.mouse.wheel(0, -3000);
+      await expect.poll(() => list.evaluate((el) => el.scrollTop), 'scrolled to the top').toBe(0);
+      expect(await offset(row('Agenda e2e past 1'))).toBeGreaterThanOrEqual(0);
+
+      // Held while it was just used; back at the next event after the quiet spell.
+      await page.clock.runFor(15_000);
+      expect(await list.evaluate((el) => el.scrollTop), 'not moved while recently touched').toBe(0);
+      await page.clock.runFor(20_000);
+      await expect.poll(async () => (await top())?.text ?? '', 'back at the next event').toContain('Agenda e2e now');
+
+      // 12:25: the event in progress has ended; the next one moves to the top.
+      await page.clock.fastForward('25:00');
+      await page.clock.runFor(31_000);
+      await expect(row('Agenda e2e now')).toHaveAttribute('data-ended', 'true');
+      await expect.poll(async () => (await top())?.text ?? '', 'the next event follows').toContain('Agenda e2e later 1');
+      expect((await top())?.offset).toBeLessThanOrEqual(1);
+    } finally {
+      for (const id of created) await page.request.delete(`/api/events/${id}`);
+      await page.request.delete(`/api/layouts/${layout.id}`);
     }
   });
 });
@@ -677,7 +810,8 @@ test.describe('clock fits its tile', () => {
       expect(created.status()).toBe(201);
       const layout = await created.json();
       try {
-        await page.goto(`/d/${layout.slug}`, { waitUntil: 'networkidle' });
+        await page.goto(`/d/${layout.slug}`);
+        await waitForQuiet(page);
         const cell = page.locator('.widget-cell[data-widget="clock"]');
         await cell.waitFor({ timeout: 60_000 });
         await page.waitForTimeout(1000);
@@ -708,4 +842,143 @@ test.describe('clock fits its tile', () => {
       }
     });
   }
+});
+
+/**
+ * Manage calendars on a phone: every calendar card fits inside the sheet,
+ * and has most of the phone's width.
+ *
+ * The sheet is a grid, and a grid's implicit column is as wide as its widest
+ * content, so a card full of rows pushed the column past the sheet's edge and
+ * the sheet cut off every switch on the right. Measured at an iPhone's width
+ * with a synced calendar whose card has every row.
+ */
+test.describe('Manage calendars on a phone', () => {
+  test('every calendar card and switch fits inside the sheet', async ({ playwright }, info) => {
+    test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a fresh-seeded DB');
+    test.setTimeout(180_000);
+    // Each project runs in parallel against one database: its own calendar.
+    const tag = `${info.project.name}-${Date.now()}`;
+    const name = `School band e2e ${tag}`;
+    runSQL(
+      `INSERT INTO calendar_sources (provider, source_calendar_id, dashboard_calendar_name, display_name, color, last_synced) ` +
+      `VALUES ('google', 'e2e-${tag}@example.com', '${name}', '${name}', '#F59E0B', now());`,
+    );
+    const browser = await playwright.chromium.launch();
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+        baseURL: info.project.use.baseURL, timezoneId: info.project.use.timezoneId,
+      });
+      const page = await context.newPage();
+      const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+      expect(login.ok(), 'precondition: login must succeed').toBe(true);
+      await page.goto('/calendar');
+      await page.getByRole('button', { name: 'More options', exact: true }).click({ timeout: 60_000 });
+      await page.getByRole('menuitem', { name: 'Manage calendars' }).click();
+      const sheet = page.getByRole('dialog');
+      await expect(sheet.getByText(name)).toBeVisible({ timeout: 60_000 });
+
+      const m = await sheet.evaluate((d) => {
+        const box = d.getBoundingClientRect();
+        const switches = [...d.querySelectorAll('[role="switch"]')].map((s) => s.getBoundingClientRect().right);
+        const card = d.querySelector('[data-calendar-card]')!.getBoundingClientRect().width;
+        return { scrollWidth: d.scrollWidth, clientWidth: d.clientWidth, right: box.right, switches, card };
+      });
+      expect(m.switches.length, 'premise: the card shows its switches').toBeGreaterThan(3);
+      expect(m.scrollWidth, 'nothing in the sheet is wider than the sheet').toBeLessThanOrEqual(m.clientWidth);
+      expect(Math.max(...m.switches), 'every switch is inside the sheet').toBeLessThanOrEqual(m.right);
+      // The sheet's margins and padding leave the card most of the phone: at
+      // the desk's 32px padding and 16px margins it had two thirds (260 of 390).
+      expect(m.card, 'a calendar card has most of the phone\'s width').toBeGreaterThanOrEqual(390 * 0.72);
+    } finally {
+      await browser.close();
+      runSQL(`DELETE FROM calendar_sources WHERE source_calendar_id = 'e2e-${tag}@example.com';`);
+    }
+  });
+});
+
+// View > Grid lines (#1406): off means no line between days in any
+// view, on means a 1px line. Month draws its lines as 1px gaps, 2 Weeks in
+// Cards as each card's border, Week as each day column's left border.
+test.describe('Grid lines turn on and off', () => {
+  async function openWithLines(page: Page, view: string, mode: 'cards' | 'inline', on: boolean) {
+    if (HAS_TEST_DB) {
+      const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+      expect(login.ok(), 'precondition: login must succeed before measuring').toBe(true);
+    }
+    await page.addInitScript(([v, m, b]) => {
+      localStorage.setItem('prism-calendar-view-type', v as string);
+      localStorage.setItem('prism-calendar-display-mode', m as string);
+      localStorage.setItem('prism-calendar-grid-lines', b as string);
+    }, [view, mode, String(on)]);
+    await page.goto('/calendar');
+    await waitForQuiet(page);
+  }
+
+  for (const on of [true, false]) {
+    const want = on ? 1 : 0;
+
+    test(`Month: ${on ? '1px' : 'no'} gap between days with Grid lines ${on ? 'on' : 'off'}`, async ({ page }) => {
+      await openWithLines(page, 'month', 'cards', on);
+      const cells = page.locator('[data-month-day]');
+      await expect(cells.first()).toBeVisible({ timeout: 30000 });
+      const gap = await page.evaluate(() => {
+        const [a, b] = [...document.querySelectorAll('[data-month-day]')].map((el) => el.getBoundingClientRect());
+        return Math.round(b!.left - a!.right);
+      });
+      expect(gap).toBe(want);
+    });
+
+    test(`2 Weeks (Cards): ${on ? 'a' : 'no'} card border with Grid lines ${on ? 'on' : 'off'}`, async ({ page }) => {
+      await openWithLines(page, 'multiWeek', 'cards', on);
+      await expect(page.locator('[data-multiweek-day]').first()).toBeVisible({ timeout: 30000 });
+      const widths = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-multiweek-day]')].map((el) => parseFloat(getComputedStyle(el).borderLeftWidth)));
+      expect(Math.max(...widths)).toBe(want);
+      expect(Math.min(...widths)).toBe(want);
+    });
+
+    test(`Week: ${on ? 'a' : 'no'} line between day columns with Grid lines ${on ? 'on' : 'off'}`, async ({ page }) => {
+      await openWithLines(page, 'week', 'inline', on);
+      await expect(page.locator('[data-week-column]').first()).toBeVisible({ timeout: 30000 });
+      const widths = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-week-column]')].map((el) => parseFloat(getComputedStyle(el).borderLeftWidth)));
+      expect(widths).toHaveLength(7);
+      expect(new Set(widths)).toEqual(new Set([want]));
+    });
+
+    test(`Agenda: ${on ? 'a' : 'no'} rail and line between days with Grid lines ${on ? 'on' : 'off'}`, async ({ page }) => {
+      await openWithLines(page, 'agenda', 'cards', on);
+      await expect(page.locator('[data-agenda-day]').nth(1)).toBeVisible({ timeout: 30000 });
+      const lines = await page.evaluate(() => ({
+        rails: [...document.querySelectorAll('[data-agenda-rail]')].map((el) => parseFloat(getComputedStyle(el).borderLeftWidth)),
+        dividers: [...document.querySelectorAll('[data-agenda-day]')].slice(1).map((el) => parseFloat(getComputedStyle(el).borderTopWidth)),
+      }));
+      expect(new Set(lines.rails)).toEqual(new Set([on ? 2 : 0]));
+      expect(new Set(lines.dividers)).toEqual(new Set([want]));
+    });
+  }
+
+  test('Grid lines are on for a device that never chose', async ({ page }) => {
+    if (HAS_TEST_DB) {
+      const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+      expect(login.ok()).toBe(true);
+    }
+    // A device from before #1406 stored the old key as "false", when off
+    // still drew lines: it must not turn the lines off now.
+    await page.addInitScript(() => {
+      localStorage.setItem('prism-calendar-view-type', 'month');
+      localStorage.removeItem('prism-calendar-grid-lines');
+      localStorage.setItem('prism-calendar-bordered', 'false');
+    });
+    await page.goto('/calendar');
+    await waitForQuiet(page);
+    await expect(page.locator('[data-month-day]').first()).toBeVisible({ timeout: 30000 });
+    const gap = await page.evaluate(() => {
+      const [a, b] = [...document.querySelectorAll('[data-month-day]')].map((el) => el.getBoundingClientRect());
+      return Math.round(b!.left - a!.right);
+    });
+    expect(gap).toBe(1);
+  });
 });

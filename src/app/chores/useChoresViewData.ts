@@ -35,7 +35,7 @@ export function useChoresViewData() {
     error,
     refresh: refreshChores,
     approveChore: apiApproveChore,
-  } = useChores({ showDisabled: true });
+  } = useChores({ showDisabled: true, includeFuture: true });
 
   const { members: familyMembers } = useFamily();
 
@@ -93,7 +93,8 @@ export function useChoresViewData() {
   useFetchOnMount(loadCompletionsWhenShown);
 
 
-  // Ticks, so "hide completed" lets a chore back in once its 24 hours are up.
+  // Ticks each minute, so "hide completed" lets a chore back in once its 24
+  // hours are up and the list turns a chore Late when its time passes (#1248).
   const now = useNow();
   const filteredChores = useMemo(() => {
     let result = [...chores];
@@ -200,7 +201,7 @@ export function useChoresViewData() {
   const toggleEnabled = async (choreId: string) => {
     const chore = chores.find((c) => c.id === choreId);
     if (!chore) return;
-    const user = await requireAuth("Who's updating this chore?");
+    const user = await requireAuth("Who's updating this chore?", undefined, { parentsOnly: true });
     if (!user) return;
     if (user.role !== 'parent') { toast({ title: 'Only parents can enable or disable chores', variant: 'warning' }); return; }
     try {
@@ -217,7 +218,7 @@ export function useChoresViewData() {
   };
 
   const deleteChore = async (choreId: string) => {
-    const user = await requireAuth("Who's deleting this chore?");
+    const user = await requireAuth("Who's deleting this chore?", undefined, { parentsOnly: true });
     if (!user) return;
     if (user.role !== 'parent') { toast({ title: 'Only parents can delete chores', variant: 'warning' }); return; }
     if (!await confirm('Delete this chore?', 'Are you sure you want to delete this chore?')) return;
@@ -231,7 +232,7 @@ export function useChoresViewData() {
   };
 
   const editChore = async (chore: Chore) => {
-    const user = await requireAuth("Who's editing this chore?");
+    const user = await requireAuth("Who's editing this chore?", undefined, { parentsOnly: true });
     if (!user) return;
     if (user.role !== 'parent') { toast({ title: 'Only parents can edit chores', variant: 'warning' }); return; }
     setEditingChore(chore);
@@ -239,7 +240,7 @@ export function useChoresViewData() {
 
   const inlineAddChore = async (title: string, assignedToId?: string): Promise<boolean> => {
     if (!title.trim()) return false;
-    const user = await requireAuth('Add Chore', 'Please log in to add a chore');
+    const user = await requireAuth('Add Chore', 'Please log in to add a chore', { parentsOnly: true });
     if (!user) return false;
     if (user.role !== 'parent') {
       toast({ title: 'Only parents can add chores', variant: 'warning' });
@@ -270,7 +271,7 @@ export function useChoresViewData() {
   };
 
   const undoCompletion = async (completionId: string, choreId: string) => {
-    const user = await requireAuth();
+    const user = await requireAuth(undefined, undefined, { parentsOnly: true });
     if (!user) return;
     if (user.role !== 'parent') {
       toast({ title: 'Only parents can undo completions', variant: 'warning' });
@@ -289,7 +290,8 @@ export function useChoresViewData() {
 
   const enabledCount = chores.filter((c) => c.enabled).length;
   const dueCount = chores.filter(
-    (c) => c.enabled && c.nextDue && isPast(parseISO(c.nextDue))
+    // No due date is due now (#1329).
+    (c) => c.enabled && (!c.nextDue || isPast(parseISO(c.nextDue)))
   ).length;
 
   const handleRefreshChores = useCallback(async () => {
@@ -298,6 +300,7 @@ export function useChoresViewData() {
   }, [refreshChores, showCompletions, fetchCompletions]);
 
   return {
+    now,
     loading, error, refreshChores: handleRefreshChores, familyMembers,
     filterPerson, setFilterPerson,
     filterCategory, setFilterCategory,

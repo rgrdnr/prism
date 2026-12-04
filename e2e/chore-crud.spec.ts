@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { loginViaAPI, logout, getFirstParent, getFirstChild, FamilyMember } from './helpers/auth';
 import { deleteChoreByTitle } from './helpers/cleanup';
+import { waitForQuiet } from './helpers/network';
 
 const TEST_TITLE = `E2E Chore ${Date.now()}`;
 
@@ -47,14 +48,13 @@ test.describe('Chore CRUD', () => {
 
   test('create chore via modal UI', async ({ page }) => {
     await page.goto('/chores');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     const addBtn = page.getByRole('button', { name: /Add Chore/i });
     await expect(addBtn).toBeVisible({ timeout: 10000 });
     await addBtn.click();
 
-    // Wait for custom modal overlay (not shadcn Dialog — uses fixed div)
-    const modal = page.locator('.fixed.inset-0.bg-black\\/50');
+    const modal = page.getByRole('dialog', { name: 'Add Chore' });
     await expect(modal).toBeVisible({ timeout: 5000 });
 
     // Fill chore title
@@ -107,7 +107,10 @@ test.describe('Chore CRUD', () => {
     });
     const chore = await createRes.json();
 
-    // Complete as child
+    // Complete as child, signed in as the child: whether a tick needs
+    // approval follows who is signed in, not the completedBy sent.
+    await logout(page);
+    await loginViaAPI(page, child!.name);
     const completeRes = await page.request.post(`/api/chores/${chore.id}/complete`, {
       data: { completedBy: child!.id },
     });
@@ -118,6 +121,8 @@ test.describe('Chore CRUD', () => {
     expect(completion.isChildCompletion).toBe(true);
 
     // Approve as parent
+    await logout(page);
+    await loginViaAPI(page, parent.name);
     const approveRes = await page.request.post(`/api/chores/${chore.id}/approve`, {
       data: { completionId: completion.id },
     });

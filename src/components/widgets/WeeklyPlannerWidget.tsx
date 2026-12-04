@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { format, isSameDay, startOfDay } from 'date-fns';
+import { useTranslations } from 'next-intl';
 import { CalendarDays } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { WidgetContainer, WidgetEmpty } from './WidgetContainer';
@@ -26,6 +27,7 @@ export const WeeklyPlannerWidget = React.memo(function WeeklyPlannerWidget({
   gridH,
 }: WeeklyPlannerWidgetProps) {
   const { timeFormat, displayTimezone } = useTimeFormat();
+  const tCal = useTranslations('calendar');
   const today = React.useMemo(() => startOfDay(new Date()), []);
   const itemSize = !gridH || gridH < 10 ? 'sm' : 'md';
 
@@ -76,7 +78,7 @@ export const WeeklyPlannerWidget = React.memo(function WeeklyPlannerWidget({
                   </h4>
                   <span className="text-xs text-muted-foreground">{format(bucket.date, 'MMM d')}</span>
                   {isToday && (
-                    <span className="text-3xs px-1.5 py-0 rounded-full bg-primary text-primary-foreground">Today</span>
+                    <span className="text-3xs px-1.5 py-0 rounded-full bg-primary text-primary-foreground">{tCal('today')}</span>
                   )}
                 </div>
                 {isEmpty ? (

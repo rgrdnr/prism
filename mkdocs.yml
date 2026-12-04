@@ -117,6 +117,7 @@ nav:
       - On your phone: features/MOBILE.md
       - Update check: features/TELEMETRY.md
   - Integrations:
+      - Services Prism works with: integrations.md
       - Apple iCloud: features/ICLOUD.md
       - Grocery cart: features/KROGER.md
       - Home Assistant: home-assistant.md
@@ -137,6 +138,7 @@ not_in_nav: |
   /arch-review-v4.md
   /audit-2026-07.md
   /DESIGN.md
+  /MODEL.md
   /calendar-cards-design.md
   /code-review-modalities.md
   /decisions-log.md

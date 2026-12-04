@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { loginViaAPI, logout, getFirstParent, FamilyMember } from './helpers/auth';
+import { loginViaAPI, logout, getFirstParent, getSeededParentId, FamilyMember } from './helpers/auth';
 import { resetAll } from './helpers/reset';
+import { waitForQuiet } from './helpers/network';
+import { DEFAULT_TEMPLATE } from '../src/lib/constants/layoutTemplates';
 
 test.describe('Dashboard', () => {
   let parent: FamilyMember;
@@ -22,7 +24,7 @@ test.describe('Dashboard', () => {
 
   test('dashboard renders widgets after login', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     // The main content area should be present
     await expect(page.locator('main').first()).toBeVisible();
@@ -33,26 +35,35 @@ test.describe('Dashboard', () => {
     expect(await widgets.count()).toBeGreaterThan(0);
   });
 
-  test('sidebar nav links navigate to correct pages', async ({ page }) => {
+  test('the dock and its More reach each page', async ({ page }) => {
+    // Three pages, each compiled on first visit by the dev server.
+    test.setTimeout(180_000);
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
-    // Click Calendar nav link
-    await page.click('a[href="/calendar"]');
-    await expect(page).toHaveURL(/\/calendar/);
+    // A page is on the dock, or under More > Pages; which is a setting. On a
+    // dashboard the dock links stay inside it (/d/<slug>/calendar).
+    const go = async (href: string) => {
+      await expect(page.locator('nav[data-dock] [data-dock-more]')).toBeVisible({ timeout: 30_000 });
+      const onDock = page.locator(`nav[data-dock] a[data-dock-item="${href}"]`);
+      if (await onDock.count()) {
+        await onDock.click();
+      } else {
+        await page.locator('nav[data-dock] [data-dock-more]').click();
+        await page.locator(`[data-dock-more-panel] a[data-dock-item="${href}"]`).click();
+      }
+      // A first visit compiles the page on the dev server.
+      await expect(page).toHaveURL(new RegExp(`${href}$`), { timeout: 45_000 });
+    };
 
-    // Click Tasks nav link
-    await page.click('a[href="/tasks"]');
-    await expect(page).toHaveURL(/\/tasks/);
-
-    // Click Shopping nav link
-    await page.click('a[href="/shopping"]');
-    await expect(page).toHaveURL(/\/shopping/);
+    await go('/calendar');
+    await go('/tasks');
+    await go('/shopping');
   });
 
   test('direct URL routing works for feature pages', async ({ page }) => {
     await page.goto('/chores');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     await expect(page).toHaveURL(/\/chores/);
     await expect(page.locator('main').first()).toBeVisible();
@@ -60,10 +71,150 @@ test.describe('Dashboard', () => {
 
   test('dashboard home link returns to dashboard', async ({ page }) => {
     await page.goto('/tasks');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     // Click the logo/home link
     await page.click('a[href="/"]');
     await expect(page).toHaveURL(/\/$/);
+  });
+});
+
+/**
+ * Outline None on the wall (#1339): every card draws a border from the
+ * theme's border width, and that border is the outline people see on each
+ * widget. A widget set to None, as Apply to all widgets sets every one, draws
+ * none, whatever width the theme gives its cards.
+ */
+test.describe('widget Outline: None on a dashboard', () => {
+  test.skip(process.env.E2E_HAS_TEST_DB !== '1', 'needs the seeded test database');
+  test.setTimeout(90_000);
+
+  test('a card set to None draws no border, with the theme border at 2px', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: process.env.E2E_PIN || '1234' } })).ok()).toBe(true);
+    const widgets = [
+      { i: 'messages', x: 0, y: 0, w: 16, h: 12, visible: true, outlineColor: 'transparent' },
+      { i: 'tasks', x: 20, y: 0, w: 16, h: 12, visible: true },
+    ];
+    const layout = await (await page.request.post('/api/layouts', { data: { name: `Outline ${Date.now()}`, widgets } })).json();
+    try {
+      await page.goto(`/d/${layout.slug}`);
+      const card = (id: string) => `.widget-cell[data-widget="${id}"] [class*="bg-card"].border-border`;
+      await page.locator(card('messages')).first().waitFor({ timeout: 60_000 });
+      await page.locator(card('tasks')).first().waitFor({ timeout: 60_000 });
+      // A theme with a heavier border than most ship.
+      await page.evaluate(() => document.documentElement.style.setProperty('--border-width', '2px'));
+      const border = (id: string) => page.locator(card(id)).first().evaluate((el) => {
+        const s = getComputedStyle(el);
+        const alpha = (c: string) => {
+          const m = c.match(/rgba?\(([^)]+)\)/);
+          if (!m) return 1;
+          const parts = m[1]!.split(/[\s,/]+/).filter(Boolean);
+          return parts.length > 3 ? Number(parts[3]) : 1;
+        };
+        return { width: s.borderTopWidth, alpha: alpha(s.borderTopColor), shadow: s.boxShadow };
+      });
+      const shown = await border('tasks');
+      expect(shown, 'precondition: a default card draws the theme border').toMatchObject({ width: '2px' });
+      expect(shown.alpha, 'precondition: a default card draws the theme border').toBeGreaterThan(0);
+      const none = await border('messages');
+      expect(none.alpha, 'Outline None: no border is drawn').toBe(0);
+      expect(none.shadow).toBe('none');
+    } finally {
+      await page.request.delete(`/api/layouts/${layout.id}`);
+    }
+  });
+});
+
+/**
+ * #1441: on a dashboard, a tap on More > This screen > Idle now goes idle,
+ * with More and the dock gone, and the screen stays idle. More used to stay
+ * open over the idle scene, so the tap looked like it did nothing.
+ */
+test.describe('Idle now from the dock\'s More, by touch, at the wall\'s size', () => {
+  test.skip(process.env.E2E_HAS_TEST_DB !== '1', 'needs the seeded test database');
+  test.setTimeout(90_000);
+  test.use({ viewport: { width: 1920, height: 1080 }, hasTouch: true });
+
+  test('the idle scene shows, More and the dock are gone, and it stays idle', async ({ page }) => {
+    await page.addInitScript(() => {
+      // This screen's Auto-hide navigation is on: the dock tucks behind Menu.
+      window.localStorage.setItem('prism:auto-hide-ui', 'true');
+      // The screen rests as its dashboard: the unticked widgets fade out.
+      window.localStorage.setItem('prism-screen-day', JSON.stringify({
+        day: 'dashboard', night: 'dashboard', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 0,
+      }));
+    });
+    expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: process.env.E2E_PIN || '1234' } })).ok(), 'precondition: login must succeed').toBe(true);
+    const layout = await (await page.request.post('/api/layouts', { data: { name: `Idle now ${Date.now()}`, widgets: DEFAULT_TEMPLATE.widgets } })).json() as { id: string; slug: string };
+    const shopping = page.locator('.widget-cell[data-widget="shopping"]');
+    const opacity = () => shopping.evaluate((el) => Number(getComputedStyle(el).opacity));
+    try {
+      await page.goto(`/d/${layout.slug}`);
+      await shopping.waitFor({ timeout: 60_000 });
+      expect(await opacity(), 'premise: awake, Shopping shows').toBe(1);
+      await page.locator('[data-dock-menu]').tap();
+      await page.locator('[data-dock-more]').tap();
+      const panel = page.locator('[data-dock-more-panel]');
+      await expect(panel).toBeVisible();
+      await panel.locator('[data-dock-screen-jobs] [data-screen-job="screensaver"]').tap();
+      await expect(panel, 'More closes').toHaveCount(0);
+      await expect.poll(opacity, { message: 'the idle scene shows: Shopping fades out' }).toBe(0);
+      await expect(page.locator('[data-dock]'), 'the dock goes with it').toHaveAttribute('aria-hidden', 'true');
+      await page.waitForTimeout(3000);
+      expect(await opacity(), 'still idle three seconds on').toBe(0);
+      await expect(page.locator('[data-dock-more-panel]')).toHaveCount(0);
+    } finally {
+      await page.request.delete(`/api/layouts/${layout.id}`);
+    }
+  });
+});
+
+/**
+ * #1442: on a Glass or Frosted card the Calendar widget's events are only a
+ * tint of the person's colour and fade with the card, not blocks of the card
+ * colour or of a second layer of glass. Measured with no photo behind the card.
+ */
+test.describe('Calendar widget events on a see-through card', () => {
+  test.skip(process.env.E2E_HAS_TEST_DB !== '1', 'needs the seeded test database');
+  test.setTimeout(90_000);
+
+  for (const fill of ['glass', 'frosted'] as const) test(`on ${fill}, an event is a tint that fades with the card, not a block`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.addInitScript(() => {
+      localStorage.setItem('prism-wallpaper-enabled', 'false');
+      localStorage.setItem('prism-calendar-view', 'agenda');
+      localStorage.setItem('prism-calendar-display-mode', 'inline');
+    });
+    const parentId = getSeededParentId();
+    expect((await page.request.post('/api/auth/login', { data: { userId: parentId, pin: process.env.E2E_PIN || '1234' } })).ok()).toBe(true);
+    const start = new Date(); start.setDate(start.getDate() + 1); start.setHours(15, 0, 0, 0);
+    const title = `${fill} event ${Date.now()}`;
+    const created = await page.request.post('/api/events', { data: { createdBy: parentId, title, startTime: start.toISOString(), endTime: new Date(start.getTime() + 3_600_000).toISOString(), allDay: false } });
+    expect(created.status(), 'precondition: the event is created').toBe(201);
+    const eventId = (await created.json()).id as string;
+    const layout = await (await page.request.post('/api/layouts', { data: { name: `${fill} events ${Date.now()}`, widgets: [{ i: 'calendar', x: 0, y: 0, w: 30, h: 20, backgroundColor: fill }] } })).json();
+    const alpha = (c: string) => {
+      const slash = /\/\s*([\d.]+)\s*\)$/.exec(c);
+      if (slash) return Number(slash[1]);
+      const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/.exec(c);
+      return rgba ? Number(rgba[1]) : 1;
+    };
+    try {
+      await page.goto(`/d/${layout.slug}`);
+      const cell = page.locator(`.widget-cell[data-widget="calendar"][data-fill="${fill}"]`);
+      const chip = cell.locator('[data-scroll-anchor*=":"]').filter({ hasText: title }).first();
+      await chip.waitFor({ timeout: 60_000 });
+      await expect(page.locator('html'), 'premise: no photo behind the card').not.toHaveAttribute('data-wallpaper', /.*/);
+      const card = alpha(await cell.evaluate((el) => getComputedStyle(el).backgroundColor));
+      expect(card, 'premise: the card is see-through').toBeLessThan(1);
+      // Only the tint of the person's colour (16% light, 26% dark), with no
+      // ground of its own. A second layer of glass under it read as white.
+      const event = alpha(await chip.evaluate((el) => getComputedStyle(el).backgroundColor));
+      expect(event, 'the event is only a tint, not a block').toBeLessThan(0.3);
+    } finally {
+      await page.request.delete(`/api/layouts/${layout.id}`);
+      await page.request.delete(`/api/events/${eventId}`);
+    }
   });
 });

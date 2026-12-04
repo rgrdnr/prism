@@ -10,23 +10,30 @@
  * person, side by side as the width allows, each with its own due days.
  */
 import { useState } from 'react';
-import { addDays, format } from 'date-fns';
 import { ListRow } from '@/components/ui/ListRow';
 import { PersonMark } from '@/components/ui/PersonMark';
 import { Button } from '@/components/ui/button';
 import type { Chore } from '@/types';
-import { isLate, formatReminderTime } from '@/lib/utils/reminders';
+import { isLate, formatReminderTime, petTickLine, householdClock } from '@/lib/utils/reminders';
+import { getDisplayDateKey } from '@/lib/utils/timeFormat';
+import { addDaysToKey } from '@/lib/utils/zonedDate';
 
 /** Ticks a chore needs each day (#1107): more than one only for a daily chore. */
 export function timesADay(c: Chore): number {
   return c.frequency === 'daily' ? Math.max(1, c.timesPerDay ?? 1) : 1;
 }
 
-export function choreGroups(chores: Chore[], today: Date) {
-  const key = (d: Date) => format(d, 'yyyy-MM-dd');
-  const t = key(today), tomorrow = key(addDays(today, 1)), week = key(addDays(today, 7));
-  const live = chores.filter((c) => c.enabled && c.nextDue);
-  const due = (c: Chore) => c.nextDue!.slice(0, 10);
+/**
+ * The Do list's sections. `today` is now; the days are the household's
+ * (`timeZone`, the display zone), not the device's (#1227).
+ */
+export function choreGroups(chores: Chore[], today: Date, timeZone?: string) {
+  const key = (d: Date) => getDisplayDateKey(d, timeZone);
+  const t = key(today), tomorrow = addDaysToKey(t, 1), week = addDaysToKey(t, 7);
+  const live = chores.filter((c) => c.enabled);
+  // No due date means due now (#1329), as the chores API and the dashboard
+  // widget already treat it: listed under Due today.
+  const due = (c: Chore) => c.nextDue ? c.nextDue.slice(0, 10) : t;
   // Done today (#984): not the next round waiting under Tomorrow or Later;
   // the page leaves it out altogether (#1051). A chore done more than once a
   // day (#1107) is done only once the server has moved it past today.
@@ -40,6 +47,9 @@ export function choreGroups(chores: Chore[], today: Date) {
     done: live.filter((c) => !c.pendingApproval && doneToday(c)),
     tomorrow: open.filter((c) => due(c) === tomorrow),
     later: open.filter((c) => due(c) > tomorrow && due(c) <= week),
+    // A pet's chore stays once done (#856), with who did it and when, so
+    // nobody feeds the dog twice. Every other done chore leaves (#1051).
+    petsDone: live.filter((c) => c.pet && !c.pendingApproval && doneToday(c)),
   };
 }
 
@@ -55,9 +65,12 @@ export function choresByPerson(chores: Chore[], people: Person[]): Array<{ perso
   return blocks;
 }
 
-export function ChoresDoList({ chores, today, onTick, onApprove, canApprove, groupBy = 'none', people = [] }: {
+export function ChoresDoList({ chores, today, timeZone, onTick, onApprove, canApprove, groupBy = 'none', people = [] }: {
   chores: Chore[];
+  /** Now. */
   today: Date;
+  /** The household's zone (useTimeFormat's display zone) for today, Late and tick times (#1227). */
+  timeZone?: string;
   /** Manage's Group by (#985): a block per person, or one list. */
   groupBy?: 'none' | 'person';
   /** Household order for the person blocks. */
@@ -67,7 +80,7 @@ export function ChoresDoList({ chores, today, onTick, onApprove, canApprove, gro
   onApprove: (chore: Chore) => void;
   canApprove: boolean;
 }) {
-  const g = choreGroups(chores, today);
+  const g = choreGroups(chores, today, timeZone);
   // Struck through while its tick saves; the refreshed list then leaves it out.
   const [striking, setStriking] = useState<ReadonlySet<string>>(new Set());
   const strike = async (c: Chore) => {
@@ -80,14 +93,16 @@ export function ChoresDoList({ chores, today, onTick, onApprove, canApprove, gro
     }
   };
   // Late (#1109): its time has passed today, or its day has gone. The
-  // household's clock is the wall's.
-  const nowKey = format(today, 'yyyy-MM-dd'), nowTime = format(new Date(), 'HH:mm');
-  const row = (c: Chore) => {
-    const struck = striking.has(c.id);
+  // household's clock is the wall's, whatever zone the device is in (#1227).
+  const { today: nowKey, now: nowTime } = householdClock(timeZone, today);
+  const row = (c: Chore, done = false) => {
+    const struck = !done && striking.has(c.id);
     const late = isLate(c, nowKey, nowTime);
     const meta = [
+      // Who did it today and when, for a pet (#856).
+      c.pet ? petTickLine(c.todayTicks, timeZone) || null : null,
       // Under a person's heading the name would only repeat it.
-      groupBy === 'person' ? null : c.assignedTo?.name,
+      done || groupBy === 'person' ? null : c.assignedTo?.name,
       // A reminder's time (#1109), or any chore's that has one.
       c.nextDueTime ? formatReminderTime(c.nextDueTime) : null,
       // How many of today's ticks are done, for a chore done more than once a day (#1107).
@@ -108,25 +123,27 @@ export function ChoresDoList({ chores, today, onTick, onApprove, canApprove, gro
           </span>{meta && ' · '}</>}
           {meta}
         </>}
-        onClick={() => void strike(c)}
+        onClick={done ? undefined : () => void strike(c)}
+        className={done ? 'opacity-70' : undefined}
       />
     );
   };
-  const section = (title: string, list: Chore[], id: string, small = false) => list.length > 0 && (
+  const section = (title: string, list: Chore[], id: string, small = false, done = false) => list.length > 0 && (
     <section key={id} className="flex flex-col gap-1" data-chores-section={id}>
       {small
         ? <h3 className="m-0 px-3 pb-1 text-caption font-medium uppercase tracking-wide text-muted-foreground">{title}</h3>
         : <h2 className="m-0 px-3 pb-1 text-title font-medium" style={{ fontFamily: 'var(--font-display)' }}>{title}</h2>}
-      {list.map((c) => row(c))}
+      {list.map((c) => row(c, done))}
     </section>
   );
   const days = (d: ReturnType<typeof choreGroups>, small = false) => [
     section('Due today', d.today, 'today', small),
     section('Tomorrow', d.tomorrow, 'tomorrow', small),
     section('Later this week', d.later, 'later', small),
+    section('Pets, done today', d.petsDone, 'pets-done', small, true),
   ];
 
-  if (g.today.length + g.tomorrow.length + g.later.length + g.waiting.length === 0) {
+  if (g.today.length + g.tomorrow.length + g.later.length + g.waiting.length + g.petsDone.length === 0) {
     return <p className="mx-auto max-w-3xl p-6 text-body text-muted-foreground" data-chores-done>Nothing to do this week.</p>;
   }
 
@@ -143,8 +160,8 @@ export function ChoresDoList({ chores, today, onTick, onApprove, canApprove, gro
       {groupBy === 'person'
         // Side by side as the width allows (#1051), one column on a phone.
         ? <div className="grid grid-cols-1 items-start gap-x-8 gap-y-6 md:grid-cols-2 xl:grid-cols-3" data-chores-people>{choresByPerson(chores.filter((c) => !c.pendingApproval), people).map(({ person, chores: mine }) => {
-          const d = choreGroups(mine, today);
-          if (d.today.length + d.tomorrow.length + d.later.length === 0) return null;
+          const d = choreGroups(mine, today, timeZone);
+          if (d.today.length + d.tomorrow.length + d.later.length + d.petsDone.length === 0) return null;
           return (
             <div key={person?.id ?? 'anyone'} className="flex flex-col gap-3" data-chores-person={person?.id ?? 'anyone'}>
               <h2 className="m-0 flex items-center gap-3 px-3 text-title font-medium" style={{ fontFamily: 'var(--font-display)' }}>

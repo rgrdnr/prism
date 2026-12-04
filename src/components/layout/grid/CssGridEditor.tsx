@@ -30,6 +30,9 @@ type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'se' | 'sw';
 
 type EditMode = 'move' | 'resize';
 
+/** On <html> while a widget is dragged or resized; globals.css drops the card blur. */
+export const EDITOR_MOVING_CLASS = 'editor-moving';
+
 export interface CssGridEditorProps {
   layout: WidgetConfig[];
   onLayoutChange: (layout: WidgetConfig[]) => void;
@@ -51,7 +54,16 @@ export interface CssGridEditorProps {
   idleToggles?: boolean;
   /** See CssGridDisplayProps: whether an unset widget hides when empty. */
   hideEmptyByDefault?: boolean;
+  /**
+   * The widgets that fade on the idle screen, drawn faint while the canvas
+   * shows it idle (#1348); faint rather than gone, so each can still be
+   * picked and set to stay.
+   */
+  fadedIds?: ReadonlySet<string>;
 }
+
+/** How much of a fading widget the canvas still draws, idle (#1348). */
+export const CANVAS_FADED_OPACITY = 0.12;
 
 export function CssGridEditor({
   layout,
@@ -69,6 +81,7 @@ export function CssGridEditor({
   theme,
   idleToggles = false,
   hideEmptyByDefault = false,
+  fadedIds,
 }: CssGridEditorProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const { emptyIds, reporterFor } = useEmptyWidgets();
@@ -80,6 +93,15 @@ export function CssGridEditor({
 
   // Read by the drag and resize handlers, which outlive the render they start in.
   const layoutRef = useLatestRef(layout);
+
+  // No card blur while something moves (#1265, see .editor-moving in globals.css).
+  const moving = activeId !== null || resizePreview !== null;
+  useEffect(() => {
+    if (!moving) return;
+    const root = document.documentElement;
+    root.classList.add(EDITOR_MOVING_CLASS);
+    return () => root.classList.remove(EDITOR_MOVING_CLASS);
+  }, [moving]);
 
   const step = cellSize + margin;
 
@@ -288,6 +310,7 @@ export function CssGridEditor({
             renderWidget={renderWidget}
             theme={theme}
             onToggleIdle={idleToggles ? handleToggleIdle : undefined}
+            faded={fadedIds?.has(w.i) ?? false}
             reportEmpty={reporterFor(w.i)}
             emptyHidden={!emptyIds.has(w.i) ? null
               : hidesWhenEmpty(w, hideEmptyByDefault) ? 'always'
@@ -360,6 +383,8 @@ interface DraggableWidgetProps {
   renderWidget: (widget: WidgetConfig) => React.ReactNode;
   theme: EditorTheme;
   onToggleIdle?: (id: string) => void;
+  /** Fades on the idle screen, which the canvas shows. */
+  faded?: boolean;
   reportEmpty: (empty: boolean) => void;
   /** Empty now and so hidden on the live screen, always or only when idle. */
   emptyHidden: 'always' | 'idle' | null;
@@ -376,6 +401,7 @@ function DraggableWidget({
   renderWidget,
   theme,
   onToggleIdle,
+  faded = false,
   reportEmpty,
   emptyHidden,
 }: DraggableWidgetProps) {
@@ -405,7 +431,7 @@ function DraggableWidget({
     <div
       ref={setNodeRef}
       data-editor-widget={widget.i}
-      className={`relative ${inResizeMode ? '' : 'cursor-grab active:cursor-grabbing'} ${ringClass} ${isDragging ? 'opacity-30' : ''}`}
+      className={`group relative ${inResizeMode ? '' : 'cursor-grab active:cursor-grabbing'} ${ringClass} ${isDragging ? 'opacity-30' : ''}`}
       style={{
         gridColumn: `${pos.x + 1} / span ${pos.w}`,
         gridRow: `${pos.y + 1} / span ${pos.h}`,
@@ -419,11 +445,12 @@ function DraggableWidget({
       {...(inMoveMode ? listeners : {})}
       {...(inMoveMode ? attributes : {})}
     >
-      {/* Border overlay — dashed for move, solid for resize (accessible: pattern + color) */}
-      <div className={`absolute inset-0 z-10 border-2 ${
+      {/* Border overlay: dashed for move, solid for resize (accessible: pattern + color).
+          An unselected widget has none until it is pointed at or focused (#1338). */}
+      <div data-editor-frame className={`absolute inset-0 z-10 border-2 ${
         isSelected
           ? inResizeMode ? 'border-solid border-warning' : 'border-dashed border-blue-500'
-          : `border-dashed ${theme.borderDash}`
+          : `border-none ${theme.borderDash}`
       } rounded-lg pointer-events-none`} />
 
       {/* Widget content — interactivity disabled in edit mode so a stray
@@ -435,8 +462,10 @@ function DraggableWidget({
       <WidgetBgOverrideProvider value={{ hasCustomBg, textColor: widget.textColor, textOpacity: widget.textOpacity, gridLineOpacity: widget.gridLineOpacity, cellBackgroundColor: widget.cellBackgroundColor, cellBackgroundOpacity: widget.cellBackgroundOpacity }}>
         <WidgetEmptyReportContext.Provider value={reportEmpty}>
           <div
-            className={`h-full w-full overflow-hidden ${textClass} ${outlineClass} ${emptyHidden ? 'opacity-50' : ''}`}
-            style={{ pointerEvents: 'none', ...contentStyle }}
+            className={`h-full w-full overflow-hidden transition-opacity duration-300 ${textClass} ${outlineClass} ${emptyHidden && !faded ? 'opacity-50' : ''}`}
+            style={{ pointerEvents: 'none', ...contentStyle, ...(faded ? { opacity: CANVAS_FADED_OPACITY } : {}) }}
+            data-faded={faded || undefined}
+            data-editor-content
           >
             {renderWidget(widget)}
           </div>

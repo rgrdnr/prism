@@ -6,15 +6,19 @@ import { WIDGET_COLORS } from './LayoutPreview';
 import { WIDGET_REGISTRY, ALL_WIDGET_TYPES, SCREENSAVER_WIDGETS } from '@/components/widgets/widgetRegistry';
 import type { WidgetConfig } from '@/lib/hooks/useLayouts';
 import { findNextFreeSlot } from '@/lib/utils/widgetPlacement';
+import { withSharedLook } from './widgetLook';
 
 interface CoordinateEditorProps {
   widgets: WidgetConfig[];
   onWidgetsChange: (widgets: WidgetConfig[]) => void;
   mode: 'dashboard' | 'screensaver';
   onFocusedWidgetChange?: (widgetId: string | null) => void;
+  /** The widget selected on the canvas or here (#1323): its row is marked, and a tap on a row selects it. */
+  selectedWidgetId?: string | null;
+  onSelectWidget?: (widgetId: string | null) => void;
 }
 
-export function CoordinateEditor({ widgets, onWidgetsChange, mode, onFocusedWidgetChange }: CoordinateEditorProps) {
+export function CoordinateEditor({ widgets, onWidgetsChange, mode, onFocusedWidgetChange, selectedWidgetId = null, onSelectWidget }: CoordinateEditorProps) {
   const [focusedWidget, setFocusedWidget] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const addRef = useRef<HTMLDivElement>(null);
@@ -80,9 +84,10 @@ export function CoordinateEditor({ widgets, onWidgetsChange, mode, onFocusedWidg
       // Find the first free slot row-by-row, columns inside each row — slots
       // a new widget into top-row gaps before falling through to the bottom.
       const { x, y } = findNextFreeSlot(widgets, reg.defaultW, reg.defaultH);
+      // A new widget takes the fill, outline and text the others all share (#1339).
       onWidgetsChange([
         ...widgets,
-        { i: widgetId, x, y, w: reg.defaultW, h: reg.defaultH, visible: true },
+        withSharedLook(widgets, { i: widgetId, x, y, w: reg.defaultW, h: reg.defaultH, visible: true }),
       ]);
     }
   }, [widgets, onWidgetsChange]);
@@ -118,26 +123,48 @@ export function CoordinateEditor({ widgets, onWidgetsChange, mode, onFocusedWidg
             const reg = WIDGET_REGISTRY[widgetId];
             const color = WIDGET_COLORS[widgetId] || '#6B7280';
             const isFocused = focusedWidget === widgetId;
+            const isSelected = selectedWidgetId === widgetId;
+            const label = reg?.label || widgetId;
 
             return (
               <tr
                 key={widgetId}
+                aria-selected={isSelected}
                 className={`border-b border-border/50 transition-colors ${
-                  isFocused ? 'bg-primary/5' : ''
+                  isSelected ? 'bg-primary/15' : isFocused ? 'bg-primary/5' : ''
                 }`}
+                data-widget-row={widgetId}
               >
                 <td className="py-1 px-1">
-                  <button
-                    onClick={() => handleRemoveWidget(widgetId)}
-                    className="w-full text-left text-xs px-1.5 py-0.5 rounded transition-colors whitespace-nowrap text-white"
-                    style={{
-                      backgroundColor: color,
-                      border: `1px solid ${color}`,
-                    }}
-                    title="Click to hide"
-                  >
-                    {reg?.label || widgetId}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {/* A tap on the name selects it, as on the canvas (#1323); its settings are below the list. */}
+                    <button
+                      type="button"
+                      onClick={() => onSelectWidget ? onSelectWidget(widgetId) : handleRemoveWidget(widgetId)}
+                      aria-pressed={onSelectWidget ? isSelected : undefined}
+                      className={`min-w-0 flex-1 text-left text-xs px-1.5 py-0.5 rounded transition-colors whitespace-nowrap text-white ${isSelected ? 'ring-2 ring-foreground ring-offset-1 ring-offset-card' : ''}`}
+                      style={{
+                        backgroundColor: color,
+                        border: `1px solid ${color}`,
+                      }}
+                      title={onSelectWidget ? 'Tap to change its settings, below' : 'Click to hide'}
+                    >
+                      {label}
+                    </button>
+                    {onSelectWidget && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveWidget(widgetId)}
+                        // The glyph stays small; the target is 44px by touch, 28px with a mouse, as the settings below.
+                        className="-my-2 flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full text-xs text-muted-foreground hover:bg-muted hover:text-foreground pointer-fine:-my-1 pointer-fine:h-8 pointer-fine:w-8"
+                        data-widget-hide
+                        aria-label={`Hide ${label}`}
+                        title="Hide it"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
                 </td>
                 <td className="py-1 px-0.5">
                   <CoordInput
@@ -261,7 +288,10 @@ function CoordInput({
       }}
       onFocus={onFocus}
       onBlur={onBlur}
-      className="w-full text-center text-xs px-1 py-0.5 rounded border transition-colors bg-muted border-border text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary"
+      // No spin arrows: they took most of a box this narrow and hid the number
+      // (#1265). The arrow keys still step it.
+      className="w-full text-center text-xs px-1 py-0.5 rounded border transition-colors bg-muted border-border text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+      data-coordinate-input
     />
   );
 }

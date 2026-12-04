@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { loginViaAPI, logout, getFirstParent, FamilyMember } from './helpers/auth';
 import { deleteTaskByTitle } from './helpers/cleanup';
+import { waitForQuiet } from './helpers/network';
 
 const TEST_TITLE = `E2E Task ${Date.now()}`;
 const EDITED_TITLE = `${TEST_TITLE} (edited)`;
@@ -27,15 +28,14 @@ test.describe('Task CRUD', () => {
 
   test('create a task via modal', async ({ page }) => {
     await page.goto('/tasks');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     // Click "Add Task" button
     const addBtn = page.getByRole('button', { name: /Add Task/i });
     await expect(addBtn).toBeVisible({ timeout: 10000 });
     await addBtn.click();
 
-    // Wait for custom modal overlay (not shadcn Dialog — uses fixed div)
-    const modal = page.locator('.fixed.inset-0.bg-black\\/50');
+    const modal = page.getByRole('dialog', { name: 'Add Task' });
     await expect(modal).toBeVisible({ timeout: 5000 });
 
     // Fill in the title
@@ -60,7 +60,7 @@ test.describe('Task CRUD', () => {
     const created = await createRes.json();
 
     await page.goto('/tasks');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     // Edit via API (the UI edit flow varies; test the mutation works)
     const patchRes = await page.request.patch(`/api/tasks/${created.id}`, {
@@ -70,7 +70,7 @@ test.describe('Task CRUD', () => {
 
     // Refresh and verify
     await page.reload();
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await expect(page.getByText(EDITED_TITLE)).toBeVisible({ timeout: 10000 });
   });
 
@@ -82,7 +82,7 @@ test.describe('Task CRUD', () => {
     const created = await createRes.json();
 
     await page.goto('/tasks');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
 
     // Complete via API
     const completeRes = await page.request.patch(`/api/tasks/${created.id}`, {

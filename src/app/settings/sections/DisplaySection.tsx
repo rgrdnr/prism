@@ -1,8 +1,8 @@
 'use client';
 
-import { PHOTO_DATE_SETTING, PHOTO_ON_THIS_DAY_SETTING, PHOTO_PLACE_SETTING } from '@/lib/photos/caption';
 import { useState, useEffect, useCallback } from 'react';
-import { Sun, Moon, Monitor, Share2, Store, ChevronDown } from 'lucide-react';
+import { Sun, Moon, Monitor, Share2, Store, ChevronDown, SunMoon } from 'lucide-react';
+import { DARK_AT_NIGHT } from '@/lib/themes/themeMode';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -14,18 +14,13 @@ import { MONTH_NAMES, seasonalPalettes } from '@/lib/themes/seasonalThemes';
 import { ThemeShareDialog } from '@/components/settings/ThemeShareDialog';
 import { CommunityThemeGallery } from '@/components/settings/CommunityThemeGallery';
 import { ThemeImportButton } from '@/components/settings/ThemeImportButton';
-import { useWallpaperSettings, useAutoOrientationSetting, useScreensaverInterval } from '@/components/layout/WallpaperBackground';
-import { useScreenOrientation } from '@/lib/hooks/useScreenOrientation';
-import { useOrientationOverride } from '../SettingsView';
-import { useScreensaverTimeout } from '@/lib/hooks/useScreensaverTimeout';
-import { useScreensaverMotion, type ScreensaverMotion } from '@/components/screensaver/useScreensaverMotion';
-import { DIM_LEVELS, useIdleDimSetting } from '@/components/screensaver/idleDim';
-import { useIdleLogoutSetting, IDLE_LOGOUT_OPTIONS } from '@/lib/hooks/useIdleLogout';
-import { useAutoHideUI } from '@/lib/hooks/useAutoHideUI';
+import { useWallpaperSettings, useAutoOrientationSetting } from '@/components/layout/WallpaperBackground';
 import { useAwayModeTimeout } from '@/lib/hooks/useAwayModeTimeout';
-import { usePerformanceMode } from '@/lib/hooks/usePerformanceMode';
-import type { PerfLevel, PerfMode } from '@/lib/perfLevel';
+import { AWAY_AUTO_OPTIONS } from '@/lib/awayMode/autoAfter';
 import { AURORA_SETTING } from '@/lib/integrations/aurora';
+import { DEFAULT_MODE_SETTING_KEY } from '@/lib/looks';
+import { isNamedScreen } from '@/lib/displays/namedScreen';
+import { useHydrated } from '@/lib/hooks/useStoredValue';
 
 function getCurrentMonthNum(): number {
   return new Date().getMonth() + 1;
@@ -67,6 +62,8 @@ export function DisplaySection() {
   // The palette in use as one row; the full set only when changing it (#1017).
   const [choosing, setChoosing] = useState(false);
   const [importErrors, setImportErrors] = useState<string[]>([]);
+  // Read after hydrating: the marker is a cookie the server render cannot see.
+  const named = useHydrated() && isNamedScreen();
 
   const mode: 'auto' | 'manual' | 'off' =
     seasonalTheme === 'none' ? 'off' :
@@ -96,12 +93,14 @@ export function DisplaySection() {
       <Card>
         <CardHeader>
           <CardTitle>Color Scheme</CardTitle>
-          <CardDescription>
-            Choose your preferred color scheme
+          <CardDescription data-color-scheme-scope>
+            {named
+              ? 'Light or dark for this screen, kept with it. Also in its editor: More > Edit layout > Screen.'
+              : 'Light or dark for this browser.'}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3" role="group" aria-label="Light or dark">
             <Button
               variant={theme === 'light' ? 'default' : 'outline'}
               onClick={() => setTheme('light')}
@@ -118,23 +117,38 @@ export function DisplaySection() {
               <Moon className="h-4 w-4 mr-2" />
               Dark
             </Button>
+            {/* The screen's own night (#1415), which a laptop can know too. */}
             <Button
-              variant={theme === 'system' ? 'default' : 'outline'}
-              onClick={() => setTheme('system')}
+              variant={theme === DARK_AT_NIGHT ? 'default' : 'outline'}
+              onClick={() => setTheme(DARK_AT_NIGHT)}
               className="flex-1"
             >
-              <Monitor className="h-4 w-4 mr-2" />
-              System
+              <SunMoon className="h-4 w-4 mr-2" />
+              Light by day, dark at night
             </Button>
+            {/* A named screen keeps Light or Dark (#1340): a laptop editing it
+                cannot know what the screen's own system prefers. */}
+            {!named && (
+              <Button
+                variant={theme === 'system' ? 'default' : 'outline'}
+                onClick={() => setTheme('system')}
+                className="flex-1"
+              >
+                <Monitor className="h-4 w-4 mr-2" />
+                System
+              </Button>
+            )}
           </div>
+
+          <NewScreensStartAs />
 
           <div className="mt-6 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-48 flex-1">
                 <h4 className="text-sm font-medium">Palette</h4>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Applies to every screen in the house. Light and dark above stay
-                  per-screen.
+                  Applies to every screen in the house. Light or dark is each
+                  screen&apos;s own, or this browser&apos;s on one that is not named.
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap justify-end gap-2">
@@ -305,23 +319,29 @@ export function DisplaySection() {
       </div>
 
       {/* Grouped by what a person is doing (#1017). */}
-      <SectionDivider label="Background and idle" />
+      <SectionDivider label="Background and away" />
       <div className="grid xl:grid-cols-2 2xl:grid-cols-3 gap-4 items-start" data-appearance-group="background">
         <WallpaperSettingsCard />
-        <ScreensaverCard />
-        <TimersCard />
+        <AwayModeCard />
+        <NightSkyCard />
       </div>
 
-      <SectionDivider label="This screen" />
-      <div className="grid xl:grid-cols-2 2xl:grid-cols-3 gap-4 items-start" data-appearance-group="screen">
-        <OrientationCard />
+      <SectionDivider label="All screens" />
+      <div className="grid xl:grid-cols-2 2xl:grid-cols-3 gap-4 items-start" data-appearance-group="household">
         {/* Rarely changed: folded to one line with the current value. */}
         <div className="flex flex-col gap-3">
-          <PerformanceModeCard />
           <WeatherUnitsCard />
           <LanguageCard />
         </div>
       </div>
+
+      {/* One screen's own settings live in that screen's editor (#1159), opened from More (#1313). */}
+      <p className="text-sm text-muted-foreground" data-screen-settings-moved>
+        One screen&apos;s own settings, like when it goes idle, what it shows idle and at night,
+        orientation, performance and the on-screen keyboard, are in that screen&apos;s editor: choose More &gt; Edit layout on
+        the screen, or choose it in{' '}
+        <a href="/settings?section=displays" className="underline">Settings &gt; Screens</a> from a phone.
+      </p>
     </div>
   );
 }
@@ -350,6 +370,7 @@ function LanguageCard() {
         <CardDescription>
           The dashboard&apos;s display language. English is the default; other languages fall back to English
           for anything not yet translated. Only part of the UI is translated so far — this is an early preview.
+          All screens.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -411,7 +432,7 @@ function WeatherUnitsCard() {
     <Card>
       <CardHeader>
         <CardDescription>
-          Imperial shows °F, mph, and inches. Metric shows °C, km/h, and mm. Applies to weather everywhere it is shown (widget, mobile cards, away mode, babysitter mode) and to the live bus speed.
+          Imperial shows °F, mph, and inches. Metric shows °C, km/h, and mm. Applies to weather everywhere it is shown (widget, mobile cards, away mode, babysitter mode) and to the live bus speed. All screens.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -449,99 +470,6 @@ function WeatherUnitsCard() {
   );
 }
 
-function TimersCard() {
-  const { autoHideEnabled, setAutoHideEnabled } = useAutoHideUI();
-  const { timeout: awayTimeout, setTimeout: setAwayTimeout } = useAwayModeTimeout();
-  const [idleLogout, setIdleLogout] = useIdleLogoutSetting();
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Timers &amp; Auto-Activation</CardTitle>
-        <CardDescription>
-          Auto-hide, away mode, and how long a signed-in session lasts
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        {/* Sign out */}
-        <div className="space-y-3">
-          <h4 className="text-sm font-medium">Signed-in session</h4>
-          <div className="flex items-center gap-3 pl-2">
-            <span className="text-sm text-muted-foreground">Sign out after</span>
-            <select
-              value={idleLogout}
-              onChange={(e) => setIdleLogout(Number(e.target.value))}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              {IDLE_LOGOUT_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </select>
-          </div>
-          <p className="text-xs text-muted-foreground pl-2">
-            After this long untouched, the display stops being signed in as
-            whoever last used it. The dashboard stays readable; adding or
-            changing anything asks for a PIN. This screen only.
-          </p>
-        </div>
-
-        <div className="border-t border-border" />
-
-        {/* Auto-Hide Navigation */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div>
-              <h4 className="text-sm font-medium">Auto-Hide Navigation</h4>
-              <p className="text-xs text-muted-foreground">Hide nav and toolbar after 10s of inactivity</p>
-            </div>
-            <Switch
-              checked={autoHideEnabled}
-              onCheckedChange={setAutoHideEnabled}
-            />
-          </div>
-        </div>
-
-        <div className="border-t border-border" />
-
-        {/* Away Mode */}
-        <div className="space-y-2">
-          <h4 className="text-sm font-medium">Away Mode Auto-Activation</h4>
-          <div className="flex items-center gap-3 pl-2">
-            <span className="text-sm text-muted-foreground">Activate after</span>
-            <select
-              value={awayTimeout}
-              onChange={(e) => setAwayTimeout(Number(e.target.value))}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              <option value={0}>Never (manual only)</option>
-              <option value={4}>4 hours</option>
-              <option value={8}>8 hours</option>
-              <option value={12}>12 hours</option>
-              <option value={24}>1 day</option>
-              <option value={48}>2 days</option>
-              <option value={72}>3 days</option>
-              <option value={168}>1 week</option>
-            </select>
-            <span className="text-sm text-muted-foreground">of no interaction</span>
-          </div>
-          <p className="text-xs text-muted-foreground pl-2">
-            After the specified idle time, Away Mode activates automatically for privacy.
-          </p>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-/**
- * The screensaver's own card.
- *
- * These controls used to be an <h4> inside "Timers & Auto-Activation", between
- * the sign-out timer and the away-mode timer. Everything worked, but nobody
- * could find it: "screensaver" is not a timer, and the one place people look
- * for it — the screensaver editor — didn't mention it either. Giving it a card
- * with its own name is the whole fix.
- */
 /**
  * Aurora on the night sky, for the whole household: one switch, because it is
  * one forecast, fetched by the server for the household location.
@@ -589,286 +517,113 @@ function AuroraToggle() {
   );
 }
 
-export function ScreensaverCard() {
-  const { timeout: ssTimeout, setTimeout: setSsTimeout } = useScreensaverTimeout();
-  const { interval: photoInterval, setInterval: setPhotoInterval } = useScreensaverInterval();
-  const {
-    motion, setMotion,
-    interval: motionInterval, setInterval: setMotionInterval,
-    floor, setFloor, ceiling, setCeiling, outlines, setOutlines,
-    shortcut, setShortcut, drift, setDrift,
-    carbonation, setCarbonation, waterClear, setWaterClear, wobble, setWobble, speed, setSpeed,
-  } = useScreensaverMotion();
-  const { level: dimLevel, setLevel: setDimLevel } = useIdleDimSetting();
+/** What a new screen can start as: one a named screen keeps (#1340, #1415). */
+const START_MODES = [
+  ['light', 'Light', Sun], ['dark', 'Dark', Moon], [DARK_AT_NIGHT, 'Light by day, dark at night', SunMoon],
+] as const;
+type StartMode = (typeof START_MODES)[number][0];
+
+/**
+ * The household's starting light or dark (#1340): a screen named with no
+ * choice of its own copies it once, and a browser nobody named uses it until
+ * it chooses. Light, Dark or Light by day, dark at night (#1415), as a named
+ * screen keeps; a household that
+ * never chose follows each device's system, as before.
+ */
+export function NewScreensStartAs() {
+  const [mode, setMode] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    let live = true;
+    fetch('/api/settings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => { if (live) setMode((data?.settings?.[DEFAULT_MODE_SETTING_KEY] as string | undefined) ?? null); })
+      .catch(() => { if (live) setMode(null); });
+    return () => { live = false; };
+  }, []);
+
+  const save = useCallback(async (next: StartMode) => {
+    setMode(next);
+    try {
+      await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: DEFAULT_MODE_SETTING_KEY, value: next }),
+      });
+    } catch { /* shown already; the next load reads what was kept */ }
+  }, []);
+
+  if (mode === undefined) return null;
 
   return (
-    <Card id="screensaver-settings">
+    <div className="mt-6" data-new-screens-start-as>
+      <h4 className="text-sm font-medium" id="new-screens-start-as">New screens start as</h4>
+      <div className="mt-2 flex flex-wrap gap-3" role="group" aria-labelledby="new-screens-start-as">
+        {START_MODES.map(([m, label, Icon]) => (
+          <Button key={m} variant={mode === m ? 'default' : 'outline'} aria-pressed={mode === m}
+            onClick={() => void save(m)} className="flex-1">
+            <Icon className="h-4 w-4 mr-2" />
+            {label}
+          </Button>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground mt-1">
+        {START_MODES.some(([m]) => m === mode)
+          ? 'A screen named from now on starts as this, unless its browser already chose. Browsers that are not named use it too. Screens already named keep theirs.'
+          : 'Not chosen: a new screen starts as its own system prefers.'}
+      </p>
+    </div>
+  );
+}
+
+/** The night sky's household switches, in a card of their own since the screensaver card left (#1159). */
+function NightSkyCard() {
+  return (
+    <Card>
       <CardHeader>
-        <CardTitle>Screensaver</CardTitle>
-        <CardDescription>
-          When it starts, how the widgets come and go, and how often the photo changes
-        </CardDescription>
+        <CardTitle>Night sky</CardTitle>
+        <CardDescription>All screens. Whether the night sky shows, and when, is chosen for each screen in its editor: Screen &gt; When idle.</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-3">
-          <div className="flex items-center gap-3 pl-2">
-            <span className="text-sm text-muted-foreground">Activate after</span>
-            <select
-              value={ssTimeout}
-              onChange={(e) => setSsTimeout(Number(e.target.value))}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              <option value={30}>30 seconds</option>
-              <option value={60}>1 minute</option>
-              <option value={120}>2 minutes</option>
-              <option value={600}>10 minutes</option>
-              <option value={3600}>1 hour</option>
-              <option value={0}>Never</option>
-            </select>
-          </div>
-          <p className="text-xs text-muted-foreground pl-2">
-            Photos or the night sky behind it is chosen for each dashboard, in the layout editor.
-          </p>
-          <AuroraToggle />
-          <div className="flex items-center gap-3 pl-2">
-            <span className="text-sm text-muted-foreground">Widget transition effect</span>
-            <select
-              value={motion}
-              onChange={(e) => setMotion(e.target.value as ScreensaverMotion)}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              <option value="off">None</option>
-              <option value="fade">Fade</option>
-              <option value="smoke">Smoke</option>
-              <option value="liquid">Fill and drain</option>
-              <option value="fireworks">Fireworks</option>
-            </select>
-          </div>
-          {motion !== 'off' && (
-            <div className="flex items-center gap-3 pl-2">
-              <span className="text-sm text-muted-foreground">Change every</span>
-              <select
-                value={motionInterval}
-                onChange={(e) => setMotionInterval(Number(e.target.value))}
-                className="border border-border rounded px-2 py-1 text-sm bg-background"
-              >
-                <option value={10}>10 seconds</option>
-                <option value={20}>20 seconds</option>
-                <option value={45}>45 seconds</option>
-                <option value={90}>1.5 minutes</option>
-                <option value={300}>5 minutes</option>
-              </select>
-            </div>
-          )}
-          {motion !== 'off' && (
-            <div className="flex items-center gap-3 pl-2 flex-wrap">
-              <span className="text-sm text-muted-foreground">Show at least</span>
-              <select
-                value={floor}
-                onChange={(e) => setFloor(Number(e.target.value))}
-                className="border border-border rounded px-2 py-1 text-sm bg-background"
-              >
-                {[1, 2, 3, 4, 5, 6, 8].map((n) => (
-                  <option key={n} value={n}>{n} widget{n === 1 ? '' : 's'}</option>
-                ))}
-              </select>
-              <span className="text-sm text-muted-foreground">and at most</span>
-              <select
-                value={ceiling}
-                onChange={(e) => setCeiling(Number(e.target.value))}
-                className="border border-border rounded px-2 py-1 text-sm bg-background"
-              >
-                <option value={0}>no limit</option>
-                {[2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
-                  <option key={n} value={n}>{n} widgets</option>
-                ))}
-              </select>
-            </div>
-          )}
-          {/* Outlines show with or without a transition effect, so this is
-              not under motion !== 'off' like the controls above. */}
-          <label className="flex items-center gap-3 pl-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!outlines}
-              onChange={(e) => setOutlines(!e.target.checked)}
-              className="rounded border-border"
-            />
-            <span className="text-sm text-muted-foreground">Hide widget outlines</span>
-          </label>
-          <div className="flex items-center gap-3 pl-2">
-            <span className="text-sm text-muted-foreground">Transition length</span>
-            <select
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              <option value={0.5}>Brisk</option>
-              <option value={1}>Normal</option>
-              <option value={1.6}>Slow</option>
-              <option value={2.4}>Very slow</option>
-            </select>
-          </div>
-          {motion === 'liquid' && (
-            <>
-              <label className="flex items-center gap-3 pl-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={carbonation}
-                  onChange={(e) => setCarbonation(e.target.checked)}
-                  className="rounded border-border"
-                />
-                <span className="text-sm text-muted-foreground">Carbonation</span>
-              </label>
-              <label className="flex items-center gap-3 pl-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={waterClear}
-                  onChange={(e) => setWaterClear(e.target.checked)}
-                  className="rounded border-border"
-                />
-                <span className="text-sm text-muted-foreground">Keep text clear of the waterline</span>
-              </label>
-              <p className="text-xs text-muted-foreground pl-2">
-                Adds space above the content in each widget so the surface sits over empty
-                room rather than across the first line of text. Off, the water covers
-                the top of what the widget is showing — which is either the effect or a
-                fault, depending on taste.
-              </p>
-              <div className="flex items-center gap-3 pl-2">
-                <span className="text-sm text-muted-foreground">Surface wobble</span>
-                <select
-                  value={wobble}
-                  onChange={(e) => setWobble(Number(e.target.value))}
-                  className="border border-border rounded px-2 py-1 text-sm bg-background"
-                >
-                  <option value={0}>None</option>
-                  <option value={0.5}>Slight</option>
-                  <option value={1}>Normal</option>
-                  <option value={1.8}>Choppy</option>
-                </select>
-              </div>
-            </>
-          )}
-          <label className="flex items-center gap-3 pl-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={drift}
-              onChange={(e) => setDrift(e.target.checked)}
-              className="rounded border-border"
-            />
-            <span className="text-sm text-muted-foreground">Drift</span>
-          </label>
-          <p className="text-xs text-muted-foreground pl-2">
-            Moves the widgets a few pixels in a slow figure eight while the display is
-            idle, so no edge or line of text sits on the same pixels for months. It
-            applies to the screensaver and to a dashboard that fades to a calm view of
-            itself.
-          </p>
-          <div className="flex items-center gap-3 pl-2 flex-wrap">
-            <span className="text-sm text-muted-foreground">Dim at night</span>
-            <select
-              aria-label="Dim at night"
-              value={dimLevel}
-              onChange={(e) => setDimLevel(e.target.value)}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              {DIM_LEVELS.map((l) => <option key={l.raw} value={l.raw}>{l.label}</option>)}
-            </select>
-          </div>
-          <p className="text-xs text-muted-foreground pl-2" data-dim-hours>
-            Darkens the resting screen at night. When night is, dusk to dawn or set times, is
-            set with each dashboard: edit it, then Through the day. How dark is set per screen.
-            A touch brings back full brightness. A web page cannot change the screen&apos;s own
-            brightness or power.
-          </p>
-          <label className="flex items-center gap-3 pl-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={shortcut}
-              onChange={(e) => setShortcut(e.target.checked)}
-              className="rounded border-border"
-            />
-            <span className="text-sm text-muted-foreground">
-              Show a settings shortcut on the screensaver
-            </span>
-          </label>
-          <p className="text-xs text-muted-foreground pl-2">
-            Puts a faint Prism mark in the top-left of the screensaver. Tapping it opens
-            these effect settings without leaving the display — useful while you are
-            deciding which one you like.
-          </p>
-          <p className="text-xs text-muted-foreground pl-2">
-            Showing some widgets at a time and swapping them gives the screensaver slow
-            movement, and keeps a static image off the panel. About two thirds are shown
-            at once, within the limits above.
-          </p>
-          <div className="flex items-center gap-3 pl-2">
-            <span className="text-sm text-muted-foreground">Rotate photos every</span>
-            <select
-              value={photoInterval}
-              onChange={(e) => setPhotoInterval(Number(e.target.value))}
-              className="border border-border rounded px-2 py-1 text-sm bg-background"
-            >
-              <option value={5}>5 seconds</option>
-              <option value={10}>10 seconds</option>
-              <option value={15}>15 seconds</option>
-              <option value={30}>30 seconds</option>
-              <option value={60}>1 minute</option>
-              <option value={300}>5 minutes</option>
-              <option value={600}>10 minutes</option>
-              <option value={3600}>1 hour</option>
-              <option value={0}>Never (static)</option>
-            </select>
-          </div>
+      <CardContent>
+        <AuroraToggle />
       </CardContent>
     </Card>
   );
 }
 
-const PERF_CHOICES: { mode: PerfMode; label: string; detail: string }[] = [
-  { mode: 'auto', label: 'Auto', detail: 'Starts at Full and steps down by itself if fades on this screen stutter.' },
-  { mode: 'full', label: 'Full', detail: 'Everything: blur, celebrations, moving night sky, photo slideshow.' },
-  { mode: 'reduced', label: 'Reduced', detail: 'No blur, no full-screen celebrations or particle effects, a still night sky.' },
-  { mode: 'minimal', label: 'Minimal', detail: 'Reduced, plus one static photo, slower refreshes, and near-instant fades.' },
-];
-
-const LEVEL_LABEL: Record<PerfLevel, string> = { full: 'Full', reduced: 'Reduced', minimal: 'Minimal' };
-
-function PerformanceModeCard() {
-  const { mode, level, setMode } = usePerformanceMode();
+/**
+ * How long until Away turns itself on: one value for the household (#1159),
+ * since Away is one switch for the whole house.
+ */
+function AwayModeCard() {
+  const { timeout, setTimeout, ready, error } = useAwayModeTimeout();
   return (
-    <FoldCard id="performance" title="Performance" value={PERF_CHOICES.find((c) => c.mode === mode)?.label ?? mode}>
-    <Card>
+    <Card data-away-card>
       <CardHeader>
-        <CardDescription>
-          How much visual work this screen does. Lighter levels suit thin clients and older mini PCs.
-        </CardDescription>
+        <CardTitle>Away mode</CardTitle>
+        <CardDescription>All screens</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-2" role="radiogroup" aria-label="Performance">
-        {PERF_CHOICES.map(choice => (
-          <label key={choice.mode} className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="radio"
-              name="perf-mode"
-              value={choice.mode}
-              checked={mode === choice.mode}
-              onChange={() => setMode(choice.mode)}
-              className="mt-1"
-            />
-            <span>
-              <span className="text-sm font-medium">
-                {choice.label}
-                {choice.mode === 'auto' && mode === 'auto' && (
-                  <span className="font-normal text-muted-foreground"> (now running: {LEVEL_LABEL[level]})</span>
-                )}
-              </span>
-              <span className="block text-xs text-muted-foreground mt-0.5">{choice.detail}</span>
-            </span>
-          </label>
-        ))}
+      <CardContent className="space-y-2">
+        <label className="flex flex-wrap items-center gap-3">
+          <span className="text-sm text-muted-foreground">Turn on after</span>
+          <select
+            aria-label="Turn Away mode on after"
+            value={timeout}
+            disabled={!ready}
+            onChange={(e) => void setTimeout(Number(e.target.value))}
+            className="border border-border rounded px-2 py-1 text-sm bg-background"
+          >
+            {AWAY_AUTO_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+          <span className="text-sm text-muted-foreground">with nobody touching a screen</span>
+        </label>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        <p className="text-xs text-muted-foreground">
+          While Away is on, every screen shows only the clock, the weather and photos, until someone
+          turns it off with a PIN.
+        </p>
       </CardContent>
     </Card>
-    </FoldCard>
   );
 }
 
@@ -922,104 +677,9 @@ function WallpaperSettingsCard() {
                 onCheckedChange={setAutoOrientation}
               />
             </div>
-            <PhotoCaptionSettings />
           </>
         )}
       </CardContent>
     </Card>
-  );
-}
-
-function OrientationCard() {
-  const detectedOrientation = useScreenOrientation();
-  const { override: orientationOverride, setOverride: setOrientationOverride } = useOrientationOverride();
-  const effectiveOrientation = orientationOverride === 'auto' ? detectedOrientation : orientationOverride;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Screen Orientation</CardTitle>
-        <CardDescription>
-          Detected orientation is used for photo filtering and wallpaper matching
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">Current:</span>
-          <span className="text-sm font-medium capitalize">{effectiveOrientation}</span>
-          {orientationOverride === 'auto' && (
-            <span className="text-xs text-muted-foreground">(detected)</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Override:</span>
-          {(['auto', 'landscape', 'portrait'] as const).map((opt) => (
-            <button
-              key={opt}
-              onClick={() => setOrientationOverride(opt)}
-              className={cn(
-                'px-2.5 py-1 text-xs rounded-md border transition-colors capitalize',
-                orientationOverride === opt
-                  ? 'bg-primary text-primary-foreground border-primary'
-                  : 'border-border hover:bg-accent/50'
-              )}
-            >
-              {opt}
-            </button>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-/**
- * When and where photos were taken, on the wall and the screensaver (#958).
- * Household settings: the date shows unless turned off; the place only when
- * turned on, because finding it sends a photo's rough location to
- * OpenStreetMap's geocoder.
- */
-function PhotoCaptionSettings() {
-  const [values, setValues] = useState<{ date: boolean; place: boolean; onThisDay: boolean } | null>(null);
-  useEffect(() => {
-    fetch('/api/settings').then((r) => (r.ok ? r.json() : null)).then((d) => setValues({
-      date: d?.settings?.[PHOTO_DATE_SETTING] !== false,
-      place: d?.settings?.[PHOTO_PLACE_SETTING] === true,
-      onThisDay: d?.settings?.[PHOTO_ON_THIS_DAY_SETTING] === true,
-    })).catch(() => setValues({ date: true, place: false, onThisDay: false }));
-  }, []);
-  const save = async (key: string, field: 'date' | 'place' | 'onThisDay', value: boolean) => {
-    const before = values;
-    setValues((v) => (v ? { ...v, [field]: value } : v));
-    const res = await fetch('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, value }) }).catch(() => null);
-    if (!res?.ok) setValues(before);
-  };
-  if (!values) return null;
-  return (
-    <>
-      <div className="flex items-center justify-between">
-        <div>
-          <span className="text-sm font-medium">Show when photos were taken</span>
-          <p className="text-xs text-muted-foreground">A short line in a free corner, like &ldquo;March 2019&rdquo;</p>
-        </div>
-        <Switch checked={values.date} onCheckedChange={(v) => void save(PHOTO_DATE_SETTING, 'date', v)} aria-label="Show when photos were taken" />
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <span className="text-sm font-medium">Show where photos were taken</span>
-          <p className="text-xs text-muted-foreground">
-            Names the town for photos that have a location. To find it, Prism sends the photo&rsquo;s rough location (to about a kilometre) to OpenStreetMap, once per photo.
-          </p>
-        </div>
-        <Switch checked={values.place} onCheckedChange={(v) => void save(PHOTO_PLACE_SETTING, 'place', v)} aria-label="Show where photos were taken" />
-      </div>
-      <div className="flex items-center justify-between">
-        <div>
-          <span className="text-sm font-medium">On this day</span>
-          <p className="text-xs text-muted-foreground">On a date with photos from earlier years, show those more often</p>
-        </div>
-        <Switch checked={values.onThisDay} onCheckedChange={(v) => void save(PHOTO_ON_THIS_DAY_SETTING, 'onThisDay', v)} aria-label="On this day" />
-      </div>
-    </>
   );
 }
