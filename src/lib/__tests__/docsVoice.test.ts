@@ -82,6 +82,7 @@ describe('docs voice', () => {
       'aurora.ts': 'NOAA aurora forecast',
       'bus-email-parser.ts': 'FirstView bus emails',
       'caldav.ts': 'CalDAV servers',
+      'dispatcharrNow.ts': 'Dispatcharr',
       'carddav.ts': 'Contacts over CardDAV',
       'gmail.ts': 'Gmail',
       'google-calendar.ts': 'Google Calendar',

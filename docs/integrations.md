@@ -63,6 +63,7 @@ Each row says whether Prism **reads** from the service, **writes** to it, or bot
 
 | Service | What Prism does | Guide |
 |---|---|---|
+| **Dispatcharr** (through the dispatcharr-now service) | Reads your favorite channels and what is on them now, for TV Favorites and the TV Guide. Home network only. | [Dashboard](features/DASHBOARD.md) |
 | **Home Assistant** | Prism runs as a Home Assistant add-on, shows inside a dashboard, and answers Home Assistant's sensors. | [Home Assistant](home-assistant.md) |
 | **Alexa** | A personal Alexa skill asks Prism for today's events, tasks, the weather, the list and the bus, and can add to the list. | [Voice and automation API](voice-api.md) |
 | **Voice and automation API** | Any assistant or script with a token can read the day and add shopping items, tick chores and post messages. | [Voice and automation API](voice-api.md) |

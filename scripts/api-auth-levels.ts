@@ -44,6 +44,7 @@ export const PUBLIC_ALLOWLIST: readonly string[] = [
   'POST /api/auth/verify-pin',
   'GET /api/away-mode',
   'GET /api/babysitter-mode',
+  'GET /api/context', // says only whether the caller is on the LAN or through the tunnel
   'GET /api/family/[id]/avatar',
   'GET /api/guest-meals', // answers only while the guest mode is on
   'POST /api/guest-notes', // rate limited

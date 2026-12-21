@@ -18,7 +18,7 @@ The guard each API handler calls, read from the code.
 
 A handler that lists more than one level calls each guard on a different branch.
 
-216 routes, 331 handlers.
+230 routes, 351 handlers.
 
 | Route | Method | Level |
 |---|---|---|
@@ -139,6 +139,15 @@ A handler that lists more than one level calls each guard on a different branch.
 | `/api/chores/categories/[key]` | PATCH | Parent (canAssignChores) |
 | `/api/chores/categories/[key]` | DELETE | Parent (canAssignChores) |
 | `/api/chores/completions` | GET | Display |
+| `/api/context` | GET | Public |
+| `/api/dispatcharr-favorites` | GET | Display |
+| `/api/dispatcharr-favorites` | POST | Parent (canModifySettings) |
+| `/api/dispatcharr-favorites/[id]` | DELETE | Parent (canModifySettings) |
+| `/api/dispatcharr-favorites/channels` | GET | Parent (canModifySettings) |
+| `/api/dispatcharr-favorites/epg` | GET | Display |
+| `/api/dispatcharr-favorites/instances` | GET | Parent (canModifySettings) |
+| `/api/dispatcharr-favorites/logo/[instanceId]/[channelId]` | GET | Display |
+| `/api/dispatcharr-favorites/reorder` | POST | Parent (canModifySettings) |
 | `/api/displays` | GET | Display, Screen |
 | `/api/displays` | POST | Parent (canManageUsers), Screen |
 | `/api/displays/[id]` | PATCH | Parent (canManageUsers) |
@@ -311,6 +320,10 @@ A handler that lists more than one level calls each guard on a different branch.
 | `/api/tasks/pending-deletions` | POST | Parent (canDeleteTasks) |
 | `/api/telemetry` | GET | Display |
 | `/api/telemetry` | POST | Parent (canModifySettings) |
+| `/api/travel/expenses` | GET | Display |
+| `/api/travel/expenses` | POST | Auth |
+| `/api/travel/expenses/[id]` | PATCH | Auth |
+| `/api/travel/expenses/[id]` | DELETE | Auth |
 | `/api/travel/geocode` | GET | Display |
 | `/api/travel/pins` | GET | Display |
 | `/api/travel/pins` | POST | Auth |
@@ -341,6 +354,13 @@ A handler that lists more than one level calls each guard on a different branch.
 | `/api/weekend/places/[id]` | GET | Display |
 | `/api/weekend/places/[id]` | PATCH | Auth |
 | `/api/weekend/places/[id]` | DELETE | Auth |
+| `/api/weekly-habits` | GET | Display |
+| `/api/weekly-habits` | POST | Auth |
+| `/api/weekly-habits/[id]` | PATCH | Auth |
+| `/api/weekly-habits/[id]` | DELETE | Auth |
+| `/api/weekly-habits/[id]/check` | PUT | Auth |
+| `/api/weekly-planner-notes` | GET | Display |
+| `/api/weekly-planner-notes` | PUT | Auth |
 | `/api/wish-item-sources` | GET | Auth |
 | `/api/wish-item-sources` | POST | Parent (canManageIntegrations) |
 | `/api/wish-item-sources/[id]` | PATCH | Parent (canManageIntegrations) |
