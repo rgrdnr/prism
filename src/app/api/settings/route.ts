@@ -1,17 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireSettingsPin } from '@/lib/auth/settingsAuth';
 import { publicSettings } from '@/lib/settings/publicSettings';
 import { PHOTO_DATE_SETTING, PHOTO_ON_THIS_DAY_SETTING, PHOTO_PLACE_SETTING } from '@/lib/photos/caption';
+import { HOUSEHOLD_DAY_SETTING, screenDaySchema } from '@/lib/screenDay';
 import { requireAuth, requireRole, getDisplayAuth } from '@/lib/auth';
 import { db } from '@/lib/db/client';
 import { settings } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
 import { logActivity } from '@/lib/services/auditLog';
-import { invalidateEntity } from '@/lib/cache/cacheKeys';
+import { invalidateEntity, invalidateEntities } from '@/lib/cache/cacheKeys';
 import type { AuthResult } from '@/lib/auth';
 import { logError } from '@/lib/utils/logError';
 import { PIN_LENGTH_SETTING_KEY } from '@/lib/constants';
 import { DEFAULT_MODE_SETTING_KEY, FIRST_LOOK_SETTING_KEY, isDefaultMode, isLookId } from '@/lib/looks';
-import { isSetupComplete } from '@/lib/setup';
+import { setupWindowOpen } from '@/lib/setup';
 import { getBuiltinTheme } from '@/lib/themes/appThemes';
 import { isInstallableTheme, MAX_INSTALLED_THEMES } from '@/lib/themes/tokens';
 import { isValidTimezone } from '@/lib/utils/timezone';
@@ -21,6 +23,7 @@ import { BUS_RETENTION_KEYS, isValidRetention } from '@/lib/services/bus-live-re
 import { BUS_MAP_CAMERA_SETTING, BUS_MAP_STYLE_SETTING, isBusMapCamera, isBusMapStyle } from '@/lib/map/busMapOptions';
 import { BUS_DRIVER_NAMES_SETTING, isDriverNames } from '@/lib/services/bus-driver-names';
 import { AURORA_SETTING } from '@/lib/integrations/aurora';
+import { PAST_EVENTS_SETTING_KEY, isPastEventsMode } from '@/lib/utils/pastEvents';
 
 /**
  * Settings the setup wizard writes before any parent account has a session.
@@ -49,6 +52,9 @@ function isLocationValue(value: unknown): boolean {
     typeof displayName === 'string' && displayName.length <= 300
   );
 }
+
+/** Settings keys a write to which needs the Settings PIN (#1529). */
+const PIN_GATED_SETTING_KEYS = new Set(['security', 'displayUserId']);
 
 export async function GET() {
   const auth = await getDisplayAuth();
@@ -102,14 +108,21 @@ export async function PATCH(request: NextRequest) {
       // against it, so if it is dropped a too-short PIN saves, and once the
       // real value is later persisted that member's PIN can never satisfy the
       // login pad again (lockout).
-      const allowUnauthedSetup =
-        SETUP_BOOTSTRAP_KEYS.has(body.key) && !(await isSetupComplete());
-      if (!allowUnauthedSetup) return authResult;
+      if (!SETUP_BOOTSTRAP_KEYS.has(body.key)) return authResult;
+      const setupOpen = await setupWindowOpen();
+      if (setupOpen instanceof NextResponse) return setupOpen;
+      if (!setupOpen) return authResult;
       // auth stays null — proceed as an unauthenticated setup-bootstrap write.
     } else {
       auth = authResult;
       const forbidden = requireRole(auth, 'canModifySettings');
       if (forbidden) return forbidden;
+      // These decide who can do what, so they need the Settings PIN (#1529).
+      // The rest are also written from outside Settings (theme, hours, ...).
+      if (PIN_GATED_SETTING_KEYS.has(body.key)) {
+        const pinGate = await requireSettingsPin(auth);
+        if (pinGate) return pinGate;
+      }
     }
 
     // Per-key validation. This endpoint otherwise accepts any shape for any
@@ -138,6 +151,10 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid week start' }, { status: 400 });
     }
 
+    if (body.key === PAST_EVENTS_SETTING_KEY && !isPastEventsMode(body.value)) {
+      return NextResponse.json({ error: 'Invalid past events mode' }, { status: 400 });
+    }
+
     if (body.key === BUS_RETENTION_KEYS.trace && !isValidRetention('trace', body.value)) {
       return NextResponse.json({ error: 'Invalid retention' }, { status: 400 });
     }
@@ -158,6 +175,10 @@ export async function PATCH(request: NextRequest) {
     }
     if ((body.key === PHOTO_DATE_SETTING || body.key === PHOTO_PLACE_SETTING || body.key === PHOTO_ON_THIS_DAY_SETTING) && typeof body.value !== 'boolean') {
       return NextResponse.json({ error: 'Invalid value' }, { status: 400 });
+    }
+    // Every unnamed browser reads it as its day (#1345); Settings > Screens writes it (#1351).
+    if (body.key === HOUSEHOLD_DAY_SETTING && !screenDaySchema.safeParse(body.value).success) {
+      return NextResponse.json({ error: 'Invalid idle and night look' }, { status: 400 });
     }
 
     // The two below are checked only on the unauthenticated setup path, where
@@ -233,6 +254,12 @@ export async function PATCH(request: NextRequest) {
     }
     if (body.key === 'timezone') {
       invalidateHouseholdTimezoneCache();
+      // Event days and chore due dates are worked out in the household zone.
+      await invalidateEntities('events', 'chores');
+    }
+    if (body.key === 'weekStartsOn') {
+      // Weekly goal and point totals start on this day.
+      await invalidateEntities('goals', 'points');
     }
 
     return NextResponse.json({ key: body.key, value: body.value });

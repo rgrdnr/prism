@@ -14,20 +14,41 @@ import { useAuth, useTimeFormat } from '@/components/providers';
 import { toast } from '@/components/ui/use-toast';
 import { Button } from '@/components/ui/button';
 import { getDisplayDateKey, toDisplayDate } from '@/lib/utils/timeFormat';
-import { birthdayNudge, choresLeft, type BirthdayLike, type ChoreLike } from '@/lib/today/quietLines';
+import { birthdayNudge, choresDoneToday, choresLeft, encodePutOff, occasionOf, tasksDue, type BirthdayLike, type ChoreLike, type TaskLike } from '@/lib/today/quietLines';
 
-const PUT_OFF_KEY = 'prism-birthday-nudge-put-off';
+/** Put-off nudges, each as a digest of its occasion (encodePutOff). */
+const PUT_OFF_KEY = 'prism-nudge-put-off';
+/**
+ * Where they were kept before, as the occasion itself. Read once, encoded
+ * across and removed. A key of its own, as CodeQL counts whatever is read
+ * from a key named for birthdays as birthday data.
+ */
+const OLD_PUT_OFF_KEY = 'prism-birthday-nudge-put-off';
 
 function readPutOff(): string[] {
-  try { return JSON.parse(localStorage.getItem(PUT_OFF_KEY) ?? '[]') as string[]; } catch { return []; }
+  try {
+    const kept = JSON.parse(localStorage.getItem(PUT_OFF_KEY) ?? '[]') as string[];
+    const old = localStorage.getItem(OLD_PUT_OFF_KEY);
+    if (old === null) return kept;
+    // Each one through encodePutOff by name, so the check sees it encoded.
+    const moved = [...kept, ...(JSON.parse(old) as string[]).map((occasion) => encodePutOff(occasion))];
+    localStorage.setItem(PUT_OFF_KEY, JSON.stringify(moved));
+    localStorage.removeItem(OLD_PUT_OFF_KEY);
+    return moved;
+  } catch { return []; }
 }
 
-export function QuietLines({ chores, lists, birthdays, now, onTickChore, onAddShopping, inline = false, onPaper = false }: {
+export function QuietLines({ chores, tasks = [], lists, listId, birthdays, now, onTickChore, onTickTask, onAddShopping, inline = false, onPaper = false }: {
   chores: ChoreLike[];
+  /** Tasks, for the line of those due today or overdue (#1498). */
+  tasks?: TaskLike[];
   lists: Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>;
+  /** The list the shopping line counts (#1497); the first list when unset or gone. */
+  listId?: string;
   birthdays: BirthdayLike[];
   now: Date;
   onTickChore?: (choreId: string) => void;
+  onTickTask?: (taskId: string) => void;
   onAddShopping?: () => void;
   /** On one line, for the Calendar layout's heading (#931). */
   inline?: boolean;
@@ -38,24 +59,28 @@ export function QuietLines({ chores, lists, birthdays, now, onTickChore, onAddSh
   const locale = useLocale();
   const { displayTimezone } = useTimeFormat();
   const { requireAuth } = useAuth();
-  // Put off "for this birthday", on this screen: id plus the date it falls on.
+  // Put off "for this birthday", on this screen: the digest of its id and the date it falls on.
   const [putOff, setPutOff] = useState<string[]>(() => (typeof window === 'undefined' ? [] : readPutOff()));
 
   const today = toDisplayDate(now, displayTimezone);
   const todayKey = getDisplayDateKey(now, displayTimezone);
   const left = choresLeft(chores, todayKey);
-  const list = lists[0];
+  // What is finished takes less room (#1004): ticked chores leave the rings,
+  // and once none are left, one slim, quieter line says so.
+  const allDone = left.length === 0 && choresDoneToday(chores, todayKey, (d) => getDisplayDateKey(d, displayTimezone)).length > 0;
+  const due = tasksDue(tasks, todayKey);
+  const list = lists.find((l) => l.id === listId) ?? lists[0];
   const toBuy = list ? list.items.filter((i) => !i.checked).length : 0;
   const nudge = birthdayNudge(birthdays, {
     hour: today.getHours(),
-    putOff: (b) => putOff.includes(`${b.id}:${b.nextBirthday}`),
+    putOff: (b) => putOff.includes(encodePutOff(occasionOf(b))),
   });
   const nudgeBirthday = nudge ? birthdays.find((b) => b.id === nudge.birthdayId) : undefined;
   const weekday = (days: number) => addDays(today, days).toLocaleDateString(locale, { weekday: 'long' });
 
   const notNow = () => {
     if (!nudgeBirthday) return;
-    const next = [...putOff, `${nudgeBirthday.id}:${nudgeBirthday.nextBirthday}`];
+    const next = [...putOff, encodePutOff(occasionOf(nudgeBirthday))];
     setPutOff(next);
     try { localStorage.setItem(PUT_OFF_KEY, JSON.stringify(next)); } catch { /* the line comes back on reload */ }
   };
@@ -75,7 +100,7 @@ export function QuietLines({ chores, lists, birthdays, now, onTickChore, onAddSh
     notNow();
   };
 
-  if (left.length === 0 && !list && !nudge) return null;
+  if (left.length === 0 && !allDone && due.length === 0 && !list && !nudge) return null;
 
   return (
     <div className={inline ? 'flex flex-wrap items-center justify-end gap-x-6' : onPaper ? 'flex flex-col items-start gap-3' : 'flex flex-col items-end gap-3 text-right'} data-today-quiet>
@@ -107,6 +132,30 @@ export function QuietLines({ chores, lists, birthdays, now, onTickChore, onAddSh
                 data-today-ring
               >
                 <span className="h-7 w-7 rounded-full border-[3px] bg-black/10" style={{ borderColor: c.assignedTo?.color ?? (onPaper ? 'currentColor' : 'white') }} />
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
+
+      {allDone && (
+        <p className="m-0 text-caption opacity-60" data-today-chores-done>{t('choresAllDone')}</p>
+      )}
+
+      {due.length > 0 && (
+        <div className="flex items-center gap-3" data-today-tasks>
+          <span className="text-body">{t('tasksDue', { count: due.length })}</span>
+          <span className="flex">
+            {due.slice(0, 6).map((task) => (
+              <button
+                key={task.id}
+                type="button"
+                className="flex h-[44px] w-[44px] items-center justify-center"
+                onClick={() => onTickTask?.(task.id)}
+                aria-label={t('tick', { title: task.title })}
+                data-today-task-ring
+              >
+                <span className="h-7 w-7 rounded-full border-[3px] bg-black/10" style={{ borderColor: task.assignedTo?.color ?? (onPaper ? 'currentColor' : 'white') }} />
               </button>
             ))}
           </span>

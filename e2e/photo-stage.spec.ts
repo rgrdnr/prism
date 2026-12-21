@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers/test';
+import { waitForQuiet } from './helpers/network';
 import path from 'path';
 import { getSeededParentId } from './helpers/auth';
 import { TODAY_TEMPLATE } from '../src/lib/constants/layoutTemplates';
@@ -36,7 +37,7 @@ test('the wallpaper crossfades: the old photo stays opaque under the new one, wh
   await expect(stage.locator('[data-photo-layer="front"]')).toHaveCount(1, { timeout: 60_000 });
   // The widgets draw after the photo; measure them once they are all there.
   await expect(page.locator('.widget-cell').first()).toBeVisible({ timeout: 30_000 });
-  await page.waitForLoadState('networkidle').catch(() => {});
+  await waitForQuiet(page).catch(() => {});
   const widgetsBefore = await page.locator('.widget-cell').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
 
   // Wait for the next photo to start fading in.
@@ -243,6 +244,9 @@ test('with both bottom corners covered the line hides, never moving to the top c
   test.skip(process.env.E2E_HAS_TEST_DB !== '1', 'needs the seeded test database');
   test.setTimeout(60_000);
   // A grid with widgets across the bottom left and bottom right, the top free.
+  // Auto-hide navigation on, so the grid runs to the bottom edge: with it off
+  // the dock keeps a strip below the widgets free (#1232).
+  await page.addInitScript(() => localStorage.setItem('prism:auto-hide-ui', 'true'));
   const cleanup = await captionPage(page, true, [
     { i: 'clock', x: 0, y: 17, w: 20, h: 10 },
     { i: 'weather', x: 28, y: 17, w: 20, h: 10 },

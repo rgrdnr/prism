@@ -2,20 +2,24 @@ import * as SunCalc from 'suncalc';
 import { z } from 'zod';
 
 /**
- * What a dashboard shows behind it when nobody is using the display (#782).
+ * What a screen shows behind it when nobody is using it (#782).
  *
- * Stored with the dashboard. Either one background all the time, or one by day
- * and one after dark, switching at dusk and dawn (each moved by an offset) or
- * at set times on the clock.
+ * Part of the screen's own day since #1345 (lib/screenDay); before, it was
+ * stored with the dashboard (`layouts.idle_background`, now unread). Either
+ * one background all the time, or one by day and one after dark, switching at
+ * dusk and dawn (each moved by an offset) or at set times on the clock.
  *
  *  - dashboard: the dashboard itself stays up, with only the widgets marked to
  *    stay showing (calm mode, #691).
  *  - photos: the screensaver layout over the photo slideshow.
  *  - sky: the screensaver layout over the night sky.
  *  - off: nothing, a black screen (#1152), for a room that wants no light.
+ *  - weather, gradient, seasons (#1113): drawn backgrounds, see lib/ambient.
+ *  - shuffle (#1113): one of the screen's Shuffle list, picked each time it
+ *    goes idle (ScreenDay.shuffle).
  */
 
-export const IDLE_SOURCES = ['dashboard', 'photos', 'sky', 'off'] as const;
+export const IDLE_SOURCES = ['dashboard', 'photos', 'sky', 'off', 'weather', 'gradient', 'seasons', 'shuffle'] as const;
 export type IdleSource = (typeof IDLE_SOURCES)[number];
 
 /** An offset can move an edge by up to half a day either way. */
@@ -41,15 +45,6 @@ export const idleBackgroundSchema = z.union([
 
 export type IdleSwitch = z.infer<typeof idleSwitchSchema>;
 export type IdleBackground = z.infer<typeof idleBackgroundSchema>;
-
-/** What a display with no dashboard of its own shows: the photo screensaver, as before. */
-export const PHOTOS: IdleBackground = { source: 'photos' };
-
-/** A stored value, or photos if it is missing or not one we know. */
-export function parseIdleBackground(raw: unknown): IdleBackground {
-  const parsed = idleBackgroundSchema.safeParse(raw);
-  return parsed.success ? parsed.data : PHOTOS;
-}
 
 /**
  * Whether two values mean the same. The database hands JSON back with its keys
@@ -81,7 +76,7 @@ export function usesSource(bg: IdleBackground, s: IdleSource): boolean {
  * times without the sky can do without.
  */
 export function needsLocation(bg: IdleBackground): boolean {
-  return usesSource(bg, 'sky') || !('switch' in bg) || bg.switch.by === 'sun';
+  return usesSource(bg, 'sky') || usesSource(bg, 'seasons') || usesSource(bg, 'shuffle') || !('switch' in bg) || bg.switch.by === 'sun';
 }
 
 /**
@@ -169,6 +164,19 @@ export function tonight(now: Date, sw: IdleSwitch, lat: number, lon: number): Ni
     if (span && span.end > now) return span;
   }
   return null;
+}
+
+/**
+ * Every night that touches the local day of `day`: the one from the evening
+ * before, the one that starts that day, and one past midnight on a clock rule
+ * that starts after it. What the Screen tab's strip draws (#1170, #1349).
+ */
+export function nightsTouching(day: Date, sw: IdleSwitch, lat: number, lon: number): NightSpan[] {
+  const from = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+  const to = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  return [-1, 0, 1]
+    .map((days) => nightOf(localNoon(day, days), sw, lat, lon))
+    .filter((n): n is NightSpan => !!n && n.end > from && n.start < to);
 }
 
 /** Whether `now` falls in a night, by the switch's own rule. */

@@ -11,13 +11,15 @@ jest.mock('next/dynamic', () => () => () => null);
 // The birthdays list's Remove asks for a parent; nobody is signed in here.
 jest.mock('@/components/providers/AuthProvider', () => ({ useAuth: () => ({ requireAuth: async () => null }) }));
 jest.mock('@/components/providers/TimeFormatProvider', () => ({
-  useTimeFormat: () => ({ timeFormat: '24h', displayTimezone: 'UTC' }),
+  useTimeFormat: () => ({ timeFormat: '24h', displayTimezone: 'UTC', householdTimezone: 'UTC' }),
 }));
+let cardOrder = ['busTracking'];
 jest.mock('../useMobileCardOrder', () => ({
-  useMobileCardOrder: () => ({ order: ['busTracking'], setOrder: jest.fn() }),
+  useMobileCardOrder: () => ({ order: cardOrder, setOrder: jest.fn() }),
   useHiddenCards: () => [[]],
 }));
-jest.mock('@/lib/hooks/usePullToRefresh', () => ({ usePullToRefresh: () => ({ pullDistance: 0, refreshing: false }) }));
+let pullDistance = 0;
+jest.mock('@/lib/hooks/usePullToRefresh', () => ({ usePullToRefresh: () => ({ pullDistance, refreshing: false }) }));
 jest.mock('@/lib/hooks/useMobileLayout', () => ({ useMobileLayout: () => ({ layout: 'rows' }) }));
 
 let busTracking: { routes: BusRouteStatus[]; allRoutes: BusRouteStatus[] };
@@ -56,6 +58,8 @@ const data = new Proxy({}, { get: () => ({}) }) as React.ComponentProps<typeof M
 beforeEach(() => {
   jest.useFakeTimers({ now: NOW });
   busTracking = { routes: [route], allRoutes: [route] };
+  pullDistance = 0;
+  cardOrder = ['busTracking'];
 });
 afterEach(() => jest.useRealTimers());
 
@@ -71,5 +75,33 @@ describe('phone dashboard bus card', () => {
     busLive = { tracks: [waiting], provider: false };
     render(<MobileDashboard data={data} />);
     expect(screen.getByText('En route from school')).toBeTruthy();
+  });
+});
+
+// #1355: the page's own native drag carries the motion of a pull; the cards
+// do not slide on top of it, and the reload indicator still opens.
+describe('phone dashboard pull to reload', () => {
+  it('shows the indicator without sliding the cards', () => {
+    busLive = { tracks: [], provider: null };
+    pullDistance = 60;
+    const { container } = render(<MobileDashboard data={data} />);
+    const cards = container.querySelector<HTMLElement>('[data-mobile-cards]')!;
+    expect(cards.style.transform).toBe('');
+    const indicator = cards.previousElementSibling as HTMLElement;
+    expect(indicator.style.height).toBe('30px');
+  });
+});
+
+describe('phone dashboard countdown card (#1231)', () => {
+  beforeEach(() => { busLive = { tracks: [], provider: null }; cardOrder = ['countdown']; });
+
+  it("shows the dashboard countdown widget's count", () => {
+    const { container } = render(<MobileDashboard data={data} countdown={{ label: 'Vacation', date: '2026-11-11' }} />);
+    expect(container.querySelector('[data-countdown-card]')?.textContent).toBe('Vacation in 12 days');
+  });
+
+  it('leaves the card out with no date set', () => {
+    const { container } = render(<MobileDashboard data={data} />);
+    expect(container.querySelector('[data-countdown-card]')).toBeNull();
   });
 });

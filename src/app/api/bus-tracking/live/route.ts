@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt } from 'drizzle-orm';
-import { getDisplayAuth } from '@/lib/auth';
+import { screenOrPerson } from '@/lib/auth/everydayAuth';
 import { db } from '@/lib/db/client';
 import { busRoutes, busStopVisits, settings, vehicleFixes, vehicleTracks } from '@/lib/db/schema';
+import type { LiveTrackPublicVehicle, LiveTrackVehicle } from '@/lib/db/schema';
 import { getHouseholdTimezone } from '@/lib/householdTimezone';
 import { todayKey } from '@/lib/utils/zonedDate';
 import { combineTraces, type LngLat } from '@/lib/map/routeAhead';
 import { pickRiderStop, projectStops } from '@/lib/services/bus-eta';
-import { firstMoves, leastLate, recentLateness, typicalLate } from '@/lib/services/bus-history';
+import { catchUpByIndex, firstMoves, firstStopPlannedToday, leastLate, recentLateness, recentTrips, typicalLate } from '@/lib/services/bus-history';
 import { logError } from '@/lib/utils/logError';
 import { BUS_DRIVER_NAMES_SETTING, driverLabel, isDriverNames, type DriverNames } from '@/lib/services/bus-driver-names';
 import {
@@ -120,6 +121,17 @@ async function hasProvider(today: string): Promise<boolean> {
   return row !== undefined;
 }
 
+/**
+ * Only the vehicle fields the bus card shows (#1224). The plate, the model and
+ * the driver's name as the provider reports it are left out; the driver goes
+ * out as `driverLabel`, which honours the names the family chose.
+ */
+function publicVehicle(v: LiveTrackVehicle | null): LiveTrackPublicVehicle | null {
+  if (!v) return null;
+  const { number, color, substitute, changedMidDay } = v;
+  return { number, color, substitute, changedMidDay };
+}
+
 async function driverNames(): Promise<DriverNames> {
   try {
     const [row] = await db.select().from(settings).where(eq(settings.key, BUS_DRIVER_NAMES_SETTING));
@@ -135,7 +147,9 @@ async function driverNames(): Promise<DriverNames> {
  * stop times, and the fixes received since `since` (all of today's without it).
  */
 export async function GET(request: NextRequest) {
-  const auth = await getDisplayAuth();
+  // The live bus shows where the rider is picked up and when, so it is for a
+  // signed-in person or one of this install's screens, not any browser (#1222).
+  const auth = await screenOrPerson();
   if (!auth) return NextResponse.json({ tracks: [], provider: false });
 
   const sinceParam = request.nextUrl.searchParams.get('since');
@@ -198,13 +212,21 @@ export async function GET(request: NextRequest) {
       cursor = new Date(Math.max(back, since?.getTime() ?? 0)).toISOString();
     }
 
-    // How late the bus has been at the rider's stop lately: the least is the
-    // ETA's floor before the first stop, the typical is what the card compares today with.
+    // How late the bus has been at the rider's stop lately: the least sets
+    // the ETA before the first stop, so the bus never comes before the time
+    // shown; the typical is what the card compares today with. Recent trips
+    // also give today's first-stop plan and how much the bus makes up (#1511).
     const pastLate = new Map(await Promise.all(rows.map(async ({ track, route }) => {
       const key = pickRiderStop(track.stops, route.stopName);
       const order = track.stops.find((s) => s.key === key)?.order;
       const late = order !== undefined ? await recentLateness(route.id, order, today).catch(() => []) : [];
-      return [track.id, { least: leastLate(late), typical: typicalLate(late) }] as const;
+      const trips = await recentTrips(route.id, track.direction ?? route.direction ?? null, today).catch(() => []);
+      return [track.id, {
+        least: leastLate(late),
+        typical: typicalLate(late),
+        firstStopPlannedAt: firstStopPlannedToday(trips, today),
+        catchUpMs: order !== undefined ? catchUpByIndex(trips, order) : [],
+      }] as const;
     })));
 
     const tracks = rows.map(({ track, route }) => {
@@ -213,7 +235,9 @@ export async function GET(request: NextRequest) {
         visits.filter((v) => v.trackId === track.id),
         track.progress,
         now,
-        { plannedStart: track.plannedStart, departedAt: moved.get(track.id) ?? null, usualLateMs: pastLate.get(track.id)?.least ?? null },
+        { plannedStart: track.plannedStart, departedAt: moved.get(track.id) ?? null, usualLateMs: pastLate.get(track.id)?.least ?? null,
+          firstStopPlannedAt: pastLate.get(track.id)?.firstStopPlannedAt ?? null,
+          catchUpMs: pastLate.get(track.id)?.catchUpMs ?? [] },
       );
       return {
         id: track.id,
@@ -222,7 +246,7 @@ export async function GET(request: NextRequest) {
         direction: track.direction ?? route.direction,
         label: track.label,
         status: track.status,
-        vehicle: track.vehicle,
+        vehicle: publicVehicle(track.vehicle),
         driverLabel: driverLabel(track.vehicle?.driverName, names),
         progress: track.progress,
         plannedStart: track.plannedStart?.toISOString() ?? null,

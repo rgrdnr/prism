@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { isAuthWallEnabled, verifyTrustedDeviceToken, TRUSTED_DEVICE_COOKIE } from '@/lib/auth/authWall';
+import { isAuthWallEnabled, trustedDeviceAllowed, TRUSTED_DEVICE_COOKIE } from '@/lib/auth/authWall';
 import { validateSession } from '@/lib/auth/session';
 import { isExternalRequest, isLanOnlyPath } from '@/lib/network/externalAccess';
 import { validateApiToken } from '@/lib/auth/apiTokens';
 import { buildFramePolicy } from '@/lib/utils/securityHeaders';
+import { applyApiCachePolicy } from '@/lib/api/cachePolicy';
 
 /**
  * Paths that stay reachable with the authentication wall on (#339). Without
@@ -69,7 +70,7 @@ function lockedOutResponse(request: NextRequest, requestId: string): NextRespons
 
 /** A session cookie that actually validates, or a device a parent trusted. */
 async function callerMayPass(request: NextRequest): Promise<boolean> {
-  if (verifyTrustedDeviceToken(request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value)) return true;
+  if (await trustedDeviceAllowed(request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value)) return true;
 
   // API tokens: voice, Home Assistant, the MCP server. They carry no cookie,
   // so without this every token caller was locked out while the wall was on.
@@ -156,6 +157,7 @@ export async function proxy(request: NextRequest) {
   applyRuntimeFramePolicy(response);
 
   const { pathname } = request.nextUrl;
+  applyApiCachePolicy(pathname, response.headers);
 
   // Home-network-only features (TV favorites) don't exist for callers coming in
   // through the Cloudflare Tunnel: their stream links point at private

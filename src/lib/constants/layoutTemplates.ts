@@ -201,12 +201,12 @@ export const FIRST_SCREEN_TEMPLATE: LayoutTemplate = {
 export const NEW_INSTALL_HIDDEN_PAGES = ['/wishes', '/travel', '/weekend'] as const;
 
 /**
- * Today (#907): the front page drawn as one scene. Its widgets are the parts
+ * Glance (#907, named in #1187): the front page drawn as one scene. Its widgets are the parts
  * the scene shows; their positions are only a fallback should the layout ever
  * be drawn as a grid.
  */
 export const TODAY_TEMPLATE: LayoutTemplate = {
-  name: 'Today',
+  name: 'Glance',
   description: 'The day as one scene over the photo',
   orientation: 'landscape',
   widgets: [
@@ -216,6 +216,8 @@ export const TODAY_TEMPLATE: LayoutTemplate = {
     { i: 'birthdays', x: 32, y: 5,  w: 16, h: 6,  showWhenIdle: false },
     { i: 'chores',    x: 32, y: 11, w: 16, h: 8,  showWhenIdle: false },
     { i: 'shopping',  x: 32, y: 19, w: 16, h: 8,  showWhenIdle: false },
+    // Off until chosen in Widgets (#1498), so a Glance looks as it did.
+    { i: 'tasks',     x: 32, y: 27, w: 16, h: 6,  showWhenIdle: false, visible: false },
   ],
 };
 

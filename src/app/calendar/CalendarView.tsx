@@ -11,13 +11,10 @@ import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, addDays, addW
 import {
   DndContext,
   DragOverlay,
-  PointerSensor,
-  KeyboardSensor,
-  useSensor,
-  useSensors,
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
+import { useCalendarDragSensors } from '@/lib/hooks/useCalendarDragSensors';
 import { toast } from '@/components/ui/use-toast';
 import {
   ChevronLeft,
@@ -35,6 +32,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { AddEventModal } from '@/components/modals';
 import { EventSheet } from '@/components/calendar/EventSheet';
+import { toEditableEvent } from '@/components/calendar/useEventSheet';
 import { PersonMark } from '@/components/ui/PersonMark';
 import { ManageCalendarsModal } from './ManageCalendarsModal';
 import { PendingDeletionsModal } from './PendingDeletionsModal';
@@ -130,6 +128,8 @@ function CalendarViewHydrated() {
     events, loading, error, refreshEvents,
     goToToday, goToPrevious, goToNext, getDateRangeTitle,
   } = useCalendarViewData();
+  // The event whose fields prefill a new one (#1491).
+  const [copyingEvent, setCopyingEvent] = useState<CalendarEvent | null>(null);
   // A spinner only while there is nothing to show: paging into the next
   // quarter fetches its window behind the events already on screen (#1082).
   const firstLoad = loading && events.length === 0;
@@ -236,10 +236,7 @@ function CalendarViewHydrated() {
 
   const { moveChore, moveTask, moveMeal, moveEvent } = useWeekMutations({ refresh: refreshAll });
 
-  const dndSensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor),
-  );
+  const dndSensors = useCalendarDragSensors();
 
   const [moveError, setMoveError] = useState<string | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
@@ -471,7 +468,7 @@ function CalendarViewHydrated() {
                 ) : undefined}
                 onReset={() => {
                   setDisplayMode('inline');
-                  setWeeksBordered(false);
+                  setWeeksBordered(true);
                   setHideWeekends(false);
                   setShowNotes(false);
                   setMergedView(false);
@@ -479,13 +476,19 @@ function CalendarViewHydrated() {
                 }}
               />
             </div>
-            {/* One Add pill (#879); Manage calendars lives in the menu. */}
+            {/* One Add pill (#879), the height of the header's other
+                buttons; Manage calendars lives in the menu. */}
             {!isMobile && (
-              <Button onClick={handleAddWithAuth} className="min-h-[44px] px-5" data-calendar-add-pill>
+              <Button size="sm" onClick={handleAddWithAuth} className="h-9" data-calendar-add-pill>
                 <Plus className="h-4 w-4" />{t('toolbar.addEvent')}
               </Button>
             )}
           </>}
+          // A phone hides the view options, so Manage calendars sits in the
+          // header's menu instead (#1314).
+          overflow={isMobile ? [
+            { label: t('toolbar.manageCalendars'), icon: CalendarCog, onClick: () => setShowManageCalendars(true) },
+          ] : undefined}
         />
 
         {!isMobile && calendarGroups.length > 0 && (
@@ -578,6 +581,7 @@ function CalendarViewHydrated() {
                 <AgendaView
                   events={visibleEvents}
                   days={30}
+                  bordered={weeksBordered}
                   onEventClick={setSelectedEvent}
                   displayMode={displayMode}
                   bucketsByDate={overlaysActive ? filteredBucketsByDate : undefined}
@@ -672,6 +676,7 @@ function CalendarViewHydrated() {
             event={selectedEvent}
             onClose={() => setSelectedEvent(null)}
             onEdit={() => { setEditingEvent(selectedEvent); setSelectedEvent(null); }}
+            onCopy={() => { setCopyingEvent(selectedEvent); setSelectedEvent(null); }}
             onDeleted={() => { setSelectedEvent(null); refreshEvents(); }}
             canHide={!activeUser || activeUser.role === 'parent'}
             onHiddenChange={() => { setSelectedEvent(null); refreshEvents(); }}
@@ -679,23 +684,11 @@ function CalendarViewHydrated() {
         )}
 
         <AddEventModal
-          open={showAddEvent || editingEvent !== null}
-          onOpenChange={(open) => { if (!open) { setShowAddEvent(false); setEditingEvent(null); } }}
-          event={editingEvent ? {
-            id: editingEvent.id,
-            title: editingEvent.title,
-            description: editingEvent.description,
-            location: editingEvent.location,
-            startTime: editingEvent.startTime,
-            endTime: editingEvent.endTime,
-            allDay: editingEvent.allDay,
-            color: editingEvent.color,
-            recurring: editingEvent.recurring ?? false,
-            recurrenceRule: editingEvent.recurrenceRule ?? undefined,
-            reminderMinutes: editingEvent.reminderMinutes ?? undefined,
-            calendarSourceId: editingEvent.calendarId !== 'local' ? editingEvent.calendarId : undefined,
-          } : undefined}
-          onEventCreated={() => { refreshEvents(); setShowAddEvent(false); setEditingEvent(null); }}
+          open={showAddEvent || editingEvent !== null || copyingEvent !== null}
+          onOpenChange={(open) => { if (!open) { setShowAddEvent(false); setEditingEvent(null); setCopyingEvent(null); } }}
+          event={editingEvent ? toEditableEvent(editingEvent) : undefined}
+          copyFrom={copyingEvent ? toEditableEvent(copyingEvent) : undefined}
+          onEventCreated={() => { refreshEvents(); setShowAddEvent(false); setEditingEvent(null); setCopyingEvent(null); }}
         />
 
         {showManageCalendars && (
@@ -749,6 +742,7 @@ function CalendarViewHydrated() {
                     dueTime: updated.dueTime,
                     completed: updated.completed,
                     listId: updated.listId,
+                    recurrenceRule: updated.recurrenceRule ?? null,
                   }),
                 });
                 if (!res.ok) {

@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isBuiltInView } from '@/lib/newLook';
-import { requireAuth } from '@/lib/auth';
+import { requireAuth, requireRole } from '@/lib/auth';
 import { db } from '@/lib/db/client';
 import { layouts } from '@/lib/db/schema';
-import { eq, desc } from 'drizzle-orm';
+import { and, eq, desc, isNull } from 'drizzle-orm';
 import { updateLayoutSchema, validateRequest } from '@/lib/validations';
 import { logError } from '@/lib/utils/logError';
 
@@ -73,6 +73,28 @@ export async function PATCH(
       );
     }
 
+    // Changing a dashboard is for parents, as choosing what a screen shows is
+    // (#1223). That includes the upgrade carry-over below (#1535); a child's
+    // browser keeps its copy and hands it over once a parent is signed in.
+    const denied = requireRole(auth, 'canModifySettings');
+    if (denied) return denied;
+
+    // The upgrade from v1.30.1 (#1154): a browser offers the screensaver it
+    // kept to the dashboard it shows. Kept only while the dashboard has none
+    // of its own, so it never replaces one somebody saved.
+    if (body?.carryOver === true) {
+      const carried = validateRequest(updateLayoutSchema.pick({ screensaverWidgets: true }), body);
+      if (!carried.success || !carried.data.screensaverWidgets) {
+        return NextResponse.json({ error: 'Validation failed' }, { status: 400 });
+      }
+      await db
+        .update(layouts)
+        .set({ screensaverWidgets: carried.data.screensaverWidgets, updatedAt: new Date() })
+        .where(and(eq(layouts.id, id), isNull(layouts.screensaverWidgets)));
+      const [row] = await db.select().from(layouts).where(eq(layouts.id, id));
+      return NextResponse.json(row);
+    }
+
     const validation = validateRequest(updateLayoutSchema, body);
     if (!validation.success) {
       return NextResponse.json(
@@ -137,6 +159,8 @@ export async function DELETE(
 ) {
   const auth = await requireAuth();
   if (auth instanceof NextResponse) return auth;
+  const denied = requireRole(auth, 'canModifySettings');
+  if (denied) return denied;
 
   try {
     const { id } = await params;
@@ -156,7 +180,7 @@ export async function DELETE(
     // Today is the built-in dashboard (#1151): it is edited and reset, never deleted.
     if (isBuiltInView(existing.view)) {
       return NextResponse.json(
-        { error: 'Today is built in and cannot be deleted' },
+        { error: 'Glance is built in and cannot be deleted' },
         { status: 409 }
       );
     }

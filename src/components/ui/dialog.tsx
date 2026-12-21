@@ -18,6 +18,7 @@
 
 'use client';
 
+import { remotePortalRoot } from '@/lib/displays/remoteEdit';
 import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
@@ -87,7 +88,7 @@ const DialogContent = React.forwardRef<
     else if (ref) ref.current = el;
   }, [ref]);
   return (
-  <DialogPortal>
+  <DialogPortal container={remotePortalRoot()}>
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={setSide}
@@ -107,9 +108,14 @@ const DialogContent = React.forwardRef<
       }}
       className={cn(
         'fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg',
+        // One column no wider than the sheet. A grid's implicit column is as
+        // wide as its widest content, so a long row pushed past the sheet's
+        // edge and the sheet cut it off (Manage calendars on a phone).
+        'grid-cols-[minmax(0,1fr)]',
         'translate-x-[-50%] translate-y-[-50%] gap-4',
         // A solid warm sheet, no blur: the Paper card in light, warm near-black in dark.
-        'bg-card dark:bg-[rgb(22_17_13)] p-8 shadow-2xl',
+        // Less padding on a phone, where every pixel of width is a row's room.
+        'bg-card dark:bg-[rgb(22_17_13)] p-5 sm:p-8 shadow-2xl',
         'max-h-[85vh] md:max-h-[90vh] overflow-y-auto',
         'mb-16 md:mb-0',
         'duration-200',

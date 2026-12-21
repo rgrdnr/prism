@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from './helpers/test';
 import { getSeededParentId, getFirstParent, verifySettingsPinViaAPI } from './helpers/auth';
 
 /**
@@ -11,6 +11,17 @@ import { getSeededParentId, getFirstParent, verifySettingsPinViaAPI } from './he
 const HAS_TEST_DB = process.env.E2E_HAS_TEST_DB === '1';
 const PIN = process.env.E2E_PIN || '1234';
 
+/**
+ * Today where the household is: the server's "today" for a due date. The
+ * stored zone when there is one, else the server's own zone, which is this
+ * machine's (the test server runs here, as in CI).
+ */
+async function householdToday(page: Page): Promise<string> {
+  const stored = (await (await page.request.get('/api/settings')).json())?.settings?.timezone;
+  const zone = typeof stored === 'string' && stored ? stored : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date());
+}
+
 test.describe('the Chores page', () => {
   test.skip(!HAS_TEST_DB, 'needs the seeded test database');
   test.setTimeout(90_000);
@@ -18,6 +29,8 @@ test.describe('the Chores page', () => {
   test('a do list first, switches behind Manage, and a tick that can be undone', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    // The security setting needs the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
     const settings = (await (await page.request.get('/api/settings')).json()).settings ?? {};
     const original = settings.security ?? {};
     const completions = async (choreId: string) => {
@@ -25,7 +38,7 @@ test.describe('the Chores page', () => {
       return ((res.completions ?? res) as Array<{ choreId: string }>).filter((c) => c.choreId === choreId).length;
     };
     // Its own chore, due today, so the test never depends on what earlier runs left ticked.
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+    const today = await householdToday(page);
     const title = `Water the ferns ${Date.now()}`;
     const created = await page.request.post('/api/chores', {
       data: { title, category: 'cleaning', frequency: 'daily', pointValue: 3, requiresApproval: false, nextDue: today },
@@ -83,7 +96,9 @@ test.describe('the Chores page', () => {
   test('a chore done twice a day stays until its second tick', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+    // The security setting needs the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    const today = await householdToday(page);
     const title = `Feed the cat ${Date.now()}`;
     const res = await page.request.post('/api/chores', { data: { title, category: 'pets', frequency: 'daily', timesPerDay: 2, pointValue: 0, requiresApproval: false, nextDue: today } });
     expect(res.status()).toBe(201);
@@ -115,6 +130,8 @@ test.describe('the Chores page', () => {
   test('a reminder with a passed time is marked Late, and a tick clears it', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    // The security setting needs the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
     const settings = (await (await page.request.get('/api/settings')).json()).settings ?? {};
     const original = settings.security ?? {};
     const title = `Allergy tablet ${Date.now()}`;
@@ -160,8 +177,10 @@ test.describe('the Chores page', () => {
   test('a chore for a pet shows the pet, and outlives it', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    // The security setting needs the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
     await verifySettingsPinViaAPI(page, (await getFirstParent(page)).name);
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+    const today = await householdToday(page);
     const petName = `Biscuit ${Date.now() % 100000}`;
     const title = `Walk the dog ${Date.now()}`;
     let petId: string | undefined, choreId: string | undefined;
@@ -193,6 +212,20 @@ test.describe('the Chores page', () => {
       choreId = (await listed())!.id;
       expect((await listed())!.pet?.id).toBe(petId);
 
+      // #856: once done it stays, under Pets, done today, saying who did it
+      // and when; the API carries today's ticks for it.
+      const fam = await (await page.request.get('/api/family')).json();
+      const me = ((fam.members ?? fam) as Array<{ id: string; name: string }>).find((m) => m.id === getSeededParentId())!;
+      expect((await page.request.post(`/api/chores/${choreId}/complete`, { data: { completedBy: getSeededParentId() } })).ok()).toBe(true);
+      const ticks = ((await (await page.request.get('/api/chores')).json()).chores as Array<{ id: string; todayTicks?: Array<{ at: string; by: { name: string } }> }>).find((c) => c.id === choreId)!.todayTicks;
+      expect(ticks?.map((k) => k.by.name)).toEqual([me.name]);
+      await page.reload();
+      const done = page.locator('[data-chores-section="pets-done"] [data-list-row]').filter({ hasText: title });
+      await expect(done, 'kept once done, for the pet').toBeVisible({ timeout: 30_000 });
+      await expect(done).toContainText(new RegExp(`${me.name} \\d{1,2}:\\d{2} (AM|PM)`));
+      await expect(row, 'no longer due').toHaveCount(0);
+      await expect(done.locator('button'), 'a done row is not ticked again').toHaveCount(0);
+
       // Removing the pet keeps the chore, for no one in particular.
       expect((await page.request.delete(`/api/pets/${petId}`)).ok()).toBe(true);
       petId = undefined;
@@ -208,10 +241,12 @@ test.describe('the Chores page', () => {
   test('the do list follows Group by under Manage (#985)', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    // The security setting needs the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
     const fam = await (await page.request.get('/api/family')).json();
     const [a, b] = ((fam.members ?? fam) as Array<{ id: string; name: string }>).filter((m) => m.id);
     if (!a || !b) throw new Error('needs two seeded members');
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+    const today = await householdToday(page);
     const stamp = Date.now();
     const made: string[] = [];
     const make = async (title: string, who: string) => {
@@ -229,6 +264,13 @@ test.describe('the Chores page', () => {
 
       // Group by Person under Manage, then back to the do list.
       await page.locator('[data-chores-manage]').click();
+      // Each category in the filter wears its row's emoji, so the checkmark
+      // column does not read as a gap before the name (#1499).
+      await page.getByRole('button', { name: /^Category/ }).click();
+      for (const [name, emoji] of [['Cleaning', '🧹'], ['Laundry', '🧺'], ['Trash', '🗑️']]) {
+        await expect(page.getByRole('menuitemcheckbox', { name: new RegExp(`${name}$`) }).getByRole('img', { name: emoji })).toBeVisible();
+      }
+      await page.keyboard.press('Escape');
       await page.getByRole('button', { name: /^Group/ }).click();
       await page.getByRole('menuitemcheckbox', { name: 'Person' }).click();
       await page.locator('[data-chores-manage]').click();
@@ -255,6 +297,63 @@ test.describe('the Chores page', () => {
       await expect(page.locator('[data-chores-section="today"]').getByText(forA)).toBeVisible();
     } finally {
       for (const id of made) await page.request.delete(`/api/chores/${id}`);
+    }
+  });
+  // #1185: a round can be postponed by a day or a week from the Do list, and
+  // skipped with a parent's PIN. The chore keeps its usual repeat, a skip
+  // earns nothing, and History says which happened and who did it.
+  test('a round postponed a day moves to Tomorrow, and a skip sends it to its next normal day', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    expect((await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    // The security setting needs the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    const today = await householdToday(page);
+    const addDays = (key: string, n: number) => {
+      const d = new Date(`${key}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + n);
+      return d.toISOString().slice(0, 10);
+    };
+    const weekday = String(new Date(`${today}T12:00:00Z`).getUTCDay());
+    const title = `Take out the bins ${Date.now()}`;
+    const created = await page.request.post('/api/chores', {
+      data: { title, category: 'trash', frequency: 'weekly', startDay: weekday, pointValue: 4, requiresApproval: false, nextDue: today },
+    });
+    expect(created.status()).toBe(201);
+    const chore = await created.json();
+    const stored = async () => ((await (await page.request.get('/api/chores?includeFuture=true')).json()).chores as Array<{ id: string; nextDue?: string; roundDue?: string }>)
+      .find((c) => c.id === chore.id)!;
+    const completions = async () => ((await (await page.request.get('/api/chores/completions?days=2&limit=100')).json()).completions as Array<{ choreId: string }>)
+      .filter((c) => c.choreId === chore.id).length;
+    // The sign-in prompt may ask who first; the signed-in parent is the answer.
+    const pick = async (item: string) => {
+      await page.getByRole('button', { name: `More for ${title}` }).click();
+      await page.getByRole('menuitem', { name: item }).click();
+      const who = page.getByRole('dialog');
+      if (await who.isVisible().catch(() => false)) await who.getByRole('button').first().click();
+    };
+    try {
+      await page.goto('/chores');
+      const inSection = (id: string) => page.locator(`[data-chores-section="${id}"] [data-list-row]`).filter({ hasText: title });
+      await expect(inSection('today')).toBeVisible({ timeout: 60_000 });
+
+      await pick('Postpone a day');
+      await expect(inSection('tomorrow'), 'under Tomorrow once postponed').toBeVisible({ timeout: 15_000 });
+      await expect(inSection('tomorrow')).toContainText('Postponed');
+      await expect(inSection('today')).toHaveCount(0);
+      expect(await stored()).toMatchObject({ nextDue: addDays(today, 1), roundDue: today });
+
+      await pick('Skip this round');
+      await expect.poll(async () => (await stored()).nextDue?.slice(0, 10), { timeout: 15_000 }).toBe(addDays(today, 7));
+      expect((await stored()).roundDue, 'the postpone is cleared').toBeUndefined();
+      await expect(inSection('later'), 'next week, on its normal day').toBeVisible({ timeout: 15_000 });
+      expect(await completions(), 'a skip earns nothing').toBe(0);
+
+      await page.getByRole('button', { name: /History/i }).click();
+      const history = page.locator('[data-chore-round]').filter({ hasText: title });
+      await expect(history.filter({ hasText: 'Skipped' })).toBeVisible({ timeout: 15_000 });
+      await expect(history.filter({ hasText: 'Postponed to' })).toBeVisible();
+    } finally {
+      await page.request.delete(`/api/chores/${chore.id}`);
     }
   });
 });

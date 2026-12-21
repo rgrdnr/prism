@@ -13,9 +13,11 @@ import {
   date,
   index,
   uniqueIndex,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 import type { IdleBackground } from '../idleBackground';
+import type { ScreenSwitch } from '../screenSwitches';
 
 
 export const users = pgTable('users', {
@@ -36,6 +38,8 @@ export const users = pgTable('users', {
   // this many digits. Defaults to 4; new installs' family-wide "PIN length"
   // setting seeds this value when a member is created.
   pinLength: integer('pin_length').default(4).notNull(),
+  /** 'digits' (a PIN) or 'passcode' (lowercase letters and numbers), #1197. */
+  pinKind: varchar('pin_kind', { length: 16 }).default('digits').notNull(),
 
   email: varchar('email', { length: 255 }),
 
@@ -319,6 +323,10 @@ export const tasks = pgTable('tasks', {
   // Which list this task belongs to (null = default/inbox)
   listId: uuid('list_id').references(() => taskLists.id, { onDelete: 'cascade' }),
 
+  // The task this one is a subtask of (#1200): a Google Tasks subtask or a
+  // To Do step. Deleting the parent deletes its subtasks, as Google does.
+  parentId: uuid('parent_id').references((): AnyPgColumn => tasks.id, { onDelete: 'cascade' }),
+
   assignedTo: uuid('assigned_to').references(() => users.id, { onDelete: 'set null' }),
 
   // Due date and optional wall-clock time, like a chore's nextDue and
@@ -334,6 +342,11 @@ export const tasks = pgTable('tasks', {
   completed: boolean('completed').default(false).notNull(),
   completedAt: timestamp('completed_at'),
   completedBy: uuid('completed_by').references(() => users.id, { onDelete: 'set null' }),
+
+  // How it repeats (#1495): an RRULE, as a repeating event stores. Ticking it
+  // makes the next task, which names this one in repeatOfId.
+  recurrenceRule: text('recurrence_rule'),
+  repeatOfId: uuid('repeat_of_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
 
   // External sync tracking
   taskSourceId: uuid('task_source_id').references(() => taskSources.id, { onDelete: 'set null' }),
@@ -365,6 +378,7 @@ export const tasks = pgTable('tasks', {
   listIdIdx: index('tasks_list_id_idx').on(table.listId),
   assignedToIdx: index('tasks_assigned_to_idx').on(table.assignedTo),
   dueDateIdx: index('tasks_due_date_idx').on(table.dueDate),
+  repeatOfIdx: index('tasks_repeat_of_id_idx').on(table.repeatOfId),
   completedIdx: index('tasks_completed_idx').on(table.completed),
   taskSourceIdx: index('tasks_task_source_idx').on(table.taskSourceId),
   externalIdIdx: index('tasks_external_id_idx').on(table.externalId),
@@ -392,8 +406,8 @@ export const chores = pgTable('chores', {
   title: varchar('title', { length: 255 }).notNull(),
   description: text('description'),
 
-  category: varchar('category', { length: 50 }).notNull()
-    .$type<'cleaning' | 'laundry' | 'dishes' | 'yard' | 'pets' | 'trash' | 'other'>(),
+  // A built-in key (cleaning, laundry, ...) or a chore_categories key (#841).
+  category: varchar('category', { length: 50 }).notNull(),
 
   // Null = anyone can do it
   assignedTo: uuid('assigned_to').references(() => users.id, { onDelete: 'set null' }),
@@ -412,6 +426,9 @@ export const chores = pgTable('chores', {
 
   lastCompleted: timestamp('last_completed'),
   nextDue: date('next_due'),
+  // The day the waiting round was normally due, while it is postponed
+  // (#1185). The round after it is counted from this day. Null otherwise.
+  roundDue: date('round_due'),
   // Optional time-of-day for the chore (HH:mm). Null = "top of day" / floats.
   // Used by time-grid calendar views to place the chore at a specific hour.
   nextDueTime: varchar('next_due_time', { length: 5 }),
@@ -467,6 +484,23 @@ export const choreCompletions = pgTable('chore_completions', {
   choreApprovedByIdx: index('chore_completions_chore_approved_by_idx').on(table.choreId, table.approvedBy),
 }));
 
+
+/**
+ * A chore round postponed or skipped (#1185), for History. Kept apart from
+ * chore_completions: neither counts as done, earns points or needs approval.
+ */
+export const choreRoundEvents = pgTable('chore_round_events', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  choreId: uuid('chore_id').references(() => chores.id, { onDelete: 'cascade' }).notNull(),
+  action: varchar('action', { length: 20 }).notNull().$type<'postponed' | 'skipped'>(),
+  byUser: uuid('by_user').references(() => users.id, { onDelete: 'set null' }),
+  dueWas: date('due_was').notNull(),
+  dueNow: date('due_now').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+  createdAtIdx: index('chore_round_events_created_at_idx').on(table.createdAt),
+  choreIdIdx: index('chore_round_events_chore_id_idx').on(table.choreId),
+}));
 
 export const shoppingListSources = pgTable('shopping_list_sources', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -754,15 +788,51 @@ export const meals = pgTable('meals', {
   source: varchar('source', { length: 50 }).default('internal').notNull(),
   sourceId: varchar('source_id', { length: 255 }),
 
+  // The series a repeating meal was made by (#1572); null for a one-off.
+  seriesId: uuid('series_id').references((): AnyPgColumn => mealSeries.id, { onDelete: 'set null' }),
+
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => ({
+  seriesIdx: index('meals_series_id_idx').on(table.seriesId),
   weekOfIdx: index('meals_week_of_idx').on(table.weekOf),
   dayOfWeekIdx: index('meals_day_of_week_idx').on(table.dayOfWeek),
   dateIdx: index('meals_date_idx').on(table.date),
 }));
 
+
+/**
+ * A repeating meal (#1572): the rule, the date it counts from, the meal's
+ * fields, and the last date meals have been made through. Meals are made
+ * ahead as a date range is read (src/lib/services/mealSeries.ts).
+ */
+export const mealSeries = pgTable('meal_series', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  rule: text('rule').notNull(),
+  startDate: date('start_date').notNull(),
+  madeThrough: date('made_through').notNull(),
+  template: jsonb('template').notNull().$type<MealSeriesTemplate>(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+  madeThroughIdx: index('meal_series_made_through_idx').on(table.madeThrough),
+}));
+
+/** The fields each meal of a series is made with. */
+export interface MealSeriesTemplate {
+  name: string;
+  description: string | null;
+  recipe: string | null;
+  recipeUrl: string | null;
+  recipeId: string | null;
+  prepTime: number | null;
+  cookTime: number | null;
+  servings: number | null;
+  ingredients: string | null;
+  mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack';
+  mealTime: string | null;
+}
 
 export const familyMessages = pgTable('family_messages', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -912,6 +982,20 @@ export const dismissedBirthdays = pgTable('dismissed_birthdays', {
 }));
 
 
+// Custom chore categories and category emoji (#841). A row with a built-in
+// key only overrides that category's emoji. See src/lib/chores/choreCategories.ts.
+export const choreCategories = pgTable('chore_categories', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  key: varchar('key', { length: 50 }).unique().notNull(),
+  label: varchar('label', { length: 50 }).notNull(),
+  emoji: varchar('emoji', { length: 32 }).notNull(),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export type ChoreCategoryRecord = typeof choreCategories.$inferSelect;
+
 export const settings = pgTable('settings', {
   id: uuid('id').defaultRandom().primaryKey(),
 
@@ -966,12 +1050,15 @@ export const layouts = pgTable('layouts', {
   // Per-dashboard screensaver layout (null = use default template)
   screensaverWidgets: jsonb('screensaver_widgets'),
 
-  // What the display shows behind it when idle (#782): this dashboard itself
-  // with only some widgets left showing, or the screensaver layout above over
-  // photos or the night sky, or one by day and another after dark. See
-  // src/lib/idleBackground.ts. It replaced `screensaver_mode` (calm or
-  // separate), which 0039 converted and which the database still holds,
-  // unread, so a rollback finds it.
+  // What the display shows when idle (#782): this dashboard itself with only
+  // some widgets left showing, or the screensaver layout above over photos or
+  // the night sky, or one by day and another at night. See
+  // src/lib/idleBackground.ts. Unread since 0057 (#1345): the screen owns its
+  // day now (screen key `prism-screen-day`, src/lib/screenDay.ts), and 0057
+  // copied this onto each screen. Kept, and still accepted by the API, so a
+  // rollback finds it; dropped after the release. It replaced
+  // `screensaver_mode` (calm or separate), which 0039 converted and which the
+  // database still holds, unread.
   idleBackground: jsonb('idle_background').$type<IdleBackground>().default({ source: 'dashboard' }).notNull(),
 
   // Per-dashboard screen orientation
@@ -1014,6 +1101,10 @@ export const apiTokens = pgTable('api_tokens', {
   createdByIdx: index('api_tokens_created_by_idx').on(table.createdBy),
 }));
 
+// The `timelines` table (#1266) is left in the database, unread, for one
+// release so a rollback finds it: a screen's dashboard and switches replaced
+// it (#1282, migration 0056).
+
 /**
  * A screen a parent has named (#690). The browser holds a signed cookie with
  * the row's id; a browser nobody named has no row and behaves as before.
@@ -1028,8 +1119,22 @@ export const displays = pgTable('displays', {
   settings: jsonb('settings').$type<Record<string, string>>().default({}).notNull(),
   // When `settings` last changed, so the screen knows to pick up a remote edit.
   settingsUpdatedAt: timestamp('settings_updated_at'),
-  // The dashboard this screen opens on; null is the household default.
+  // The dashboard it shows (#1282); null is the household default. Every
+  // screen showing a dashboard rests and sleeps the way it says (#1281).
   dashboardId: uuid('dashboard_id').references(() => layouts.id, { onDelete: 'set null' }),
+  // The dashboard it shows instead while turned upright (#1569); null shows
+  // the one above either way. Switches win over both.
+  portraitDashboardId: uuid('portrait_dashboard_id').references(() => layouts.id, { onDelete: 'set null' }),
+  // Dashboards it switches to for a while: at bus time, or at set times. See
+  // src/lib/screenSwitches.ts. The first that matches wins. The database
+  // still holds `timeline_id` (#1266), unread, so a rollback finds it.
+  switches: jsonb('switches').$type<ScreenSwitch[]>().default([]).notNull(),
+  // The size the screen last reported, in CSS pixels, so a phone editing it
+  // shows its dashboard at the same size and shape (#1153).
+  screenWidth: integer('screen_width'),
+  screenHeight: integer('screen_height'),
+  // Set and kept fresh while another device edits this screen (#1153).
+  editingAt: timestamp('editing_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -1298,8 +1403,10 @@ export const goals = pgTable('goals', {
 
   active: boolean('active').default(true).notNull(),
 
-  // For non-recurring goals: when the parent last reset the goal after full achievement.
-  // Progress is only counted from completions after this timestamp.
+  // The children whose points fill this goal (#1288). Null means every child.
+  childIds: uuid('child_ids').array(),
+
+  // Kept for old rows; spending is recorded in goal_redemptions (#1611).
   lastResetAt: timestamp('last_reset_at').defaultNow().notNull(),
 
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -1332,6 +1439,26 @@ export const goalAchievements = pgTable('goal_achievements', {
   goalIdIdx: index('goal_achievements_goal_id_idx').on(table.goalId),
 }));
 
+
+/**
+ * One child redeeming a one-time goal (#1611): those points are spent for
+ * that child only, and the goal starts again for them. Also the goal's history
+ * (#1612).
+ */
+export const goalRedemptions = pgTable('goal_redemptions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  goalId: uuid('goal_id')
+    .references(() => goals.id, { onDelete: 'cascade' })
+    .notNull(),
+  userId: uuid('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  points: integer('points').notNull(),
+  redeemedAt: timestamp('redeemed_at').defaultNow().notNull(),
+}, (table) => ({
+  userIdIdx: index('goal_redemptions_user_id_idx').on(table.userId),
+  goalIdIdx: index('goal_redemptions_goal_id_idx').on(table.goalId),
+}));
 
 export const photoSources = pgTable('photo_sources', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -1747,6 +1874,13 @@ export type LiveTrackVehicle = {
   substitute?: boolean;
   changedMidDay?: boolean;
 };
+
+/**
+ * The part of a vehicle the live endpoint sends to the wall (#1224): what the
+ * bus card shows. The plate, model and the driver's name as reported stay on
+ * the server; the card shows the driver through `driverLabel` instead.
+ */
+export type LiveTrackPublicVehicle = Pick<LiveTrackVehicle, 'number' | 'color' | 'substitute' | 'changedMidDay'>;
 
 export type LiveTrackStop = {
   key: string;

@@ -4,12 +4,15 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { format } from 'date-fns';
 import Link from 'next/link';
 import {
-  Calendar, Cloud, Sun, CloudRain, CloudSnow, CloudSun,
+  Calendar, Hourglass, Cloud, Sun, CloudRain, CloudSnow, CloudSun,
   MessageSquare, CheckSquare, ClipboardList, ShoppingCart,
   UtensilsCrossed, Cake, Trophy, Heart, Bus, Clock,
   Image as ImageIcon, ChefHat, ChevronRight, CalendarDays,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useCountdown } from '@/lib/hooks/useCountdown';
+import { countdownAmount } from '@/lib/countdown';
+import type { CalendarEvent } from '@/types/calendar';
 import type { useDashboardData } from './useDashboardData';
 import type { BusRouteStatus, BusPrediction } from '@/lib/hooks/useBusTracking';
 import type { LiveTrack } from '@/lib/hooks/useBusLive';
@@ -216,6 +219,16 @@ export function MessagesTile({ data }: { data: DashData['messages'] }) {
   );
 }
 
+export function CountdownTile({ settings, events }: { settings?: Record<string, unknown>; events?: CalendarEvent[] }) {
+  const r = useCountdown(settings, events)[0] ?? { kind: 'none' as const };
+  return (
+    <TileShell icon={<Hourglass className="h-4 w-4 text-rose-500" />} title="Countdown">
+      <TileLine>{r.kind === 'none' ? 'No date set' : r.kind === 'today' ? 'Today!' : countdownAmount(r)}</TileLine>
+      {r.kind !== 'none' && r.label && <TileLine dim>{r.kind === 'today' || r.direction === 'until' ? r.label : `since ${r.label}`}</TileLine>}
+    </TileShell>
+  );
+}
+
 export function BirthdaysTile({ data, onOpen }: { data: DashData['birthdays']; onOpen?: () => void }) {
   const next = useMemo(() => {
     if (!data.birthdays?.length) return null;
@@ -267,15 +280,17 @@ export function PhotosTile() {
   );
 }
 
-export function BusTrackingTile({ routes, live, provider }: {
+export function BusTrackingTile({ routes, live, provider, onOpen }: {
   routes: BusRouteStatus[] | null;
   live?: LiveTrack | null;
   /** Whether a live provider feeds the routes; then the email status is never shown. Null until known. */
   provider?: boolean | null;
+  /** While the bus is moving: opens the live map (#1416). */
+  onOpen?: () => void;
 }) {
   if (live) {
     return (
-      <TileShell icon={<Bus className="h-4 w-4 text-amber-500" />} title="Bus">
+      <TileShell icon={<Bus className="h-4 w-4 text-amber-500" />} title="Bus" onOpen={onOpen}>
         <TileLine><LiveBusSummary track={live} /></TileLine>
         <TileLine dim>{live.routeLabel}</TileLine>
       </TileShell>

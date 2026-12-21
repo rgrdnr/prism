@@ -9,8 +9,21 @@ import {
 } from '@/lib/looks';
 import { memberOrder } from '@/lib/db/memberOrder';
 import { eq } from 'drizzle-orm';
+import { requireAuth, requireRole } from '@/lib/auth';
+import { setupWindowOpen } from '@/lib/setup';
 
 export async function POST() {
+  // While setup is open anyone may finish it. Once it is finished, running
+  // this again is a parent's change (#1535).
+  const windowOpen = await setupWindowOpen();
+  if (windowOpen instanceof NextResponse) return windowOpen;
+  if (!windowOpen) {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+    const forbidden = requireRole(auth, 'canModifySettings');
+    if (forbidden) return forbidden;
+  }
+
   try {
     // Guard: setup cannot be "finished" with no family members. A completed
     // marker with zero users bricks the install — login has nobody to select,
@@ -81,7 +94,7 @@ async function writeFirstScreen(createdBy: string) {
 
   const [anyLayout] = await db.select({ id: layouts.id }).from(layouts).limit(1);
   if (!anyLayout) {
-    // A new install starts on Today, the built-in dashboard (#1151).
+    // A new install starts on Glance, the built-in dashboard (#1151, #1187).
     for (const l of newLookLayouts()) {
       await db.insert(layouts).values({
         name: l.name,

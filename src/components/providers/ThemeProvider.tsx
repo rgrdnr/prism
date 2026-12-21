@@ -5,7 +5,8 @@
  *
  * HOW IT WORKS:
  * 1. On mount, checks localStorage for saved preference
- * 2. If "system", listens for OS dark mode changes
+ * 2. If "system", listens for OS dark mode changes; if "dark-at-night",
+ *    follows the screen's own night, checked each minute (#1415)
  * 3. Applies "dark" class to <html> element when dark mode is active
  * 4. Provides context for components to read/change theme
  *
@@ -15,7 +16,6 @@
 
 import * as React from 'react';
 import { createContext, useContext, useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
-import { useLatestRef } from '@/lib/hooks/useLatestRef';
 import { useSeasonalTheme } from '@/lib/hooks/useSeasonalTheme';
 import { usePerformanceMode } from '@/lib/hooks/usePerformanceMode';
 import { useHydrated, useStoredString, writeStored } from '@/lib/hooks/useStoredValue';
@@ -23,17 +23,16 @@ import { isInstallableTheme, MAX_INSTALLED_THEMES, type Theme } from '@/lib/them
 import { BUILTIN_THEMES, getBuiltinTheme, DEFAULT_THEME_ID } from '@/lib/themes/appThemes';
 import { applyThemeVars, applyThemeChrome, themeTokens } from '@/lib/themes/applyTheme';
 import { sharedGet } from '@/lib/utils/sharedGet';
+import { useScreenNight } from '@/components/screensaver/useScreenNight';
+import { DARK_AT_NIGHT, isThemeMode, NIGHT_HINT_KEY, noteHouseholdDefaultMode, resolveThemeMode, type ThemeMode } from '@/lib/themes/themeMode';
 
-/**
- * Theme modes
- */
-export type ThemeMode = 'light' | 'dark' | 'system';
+export type { ThemeMode };
 
 /**
  * Theme context value
  */
 interface ThemeContextValue {
-  /** Current theme setting (light, dark, or system) */
+  /** Current theme setting (light, dark, system, or dark-at-night) */
   theme: ThemeMode;
   /** Resolved theme (light or dark - what's actually shown) */
   resolvedTheme: 'light' | 'dark';
@@ -93,10 +92,6 @@ function useSystemDark(): boolean {
   );
 }
 
-function isThemeMode(v: string | null): v is ThemeMode {
-  return v === 'light' || v === 'dark' || v === 'system';
-}
-
 /**
  * Theme Provider Props
  */
@@ -124,15 +119,16 @@ export function ThemeProvider({
   const storedMode = useStoredString(STORAGE_KEY);
   const theme: ThemeMode = isThemeMode(storedMode) ? storedMode : defaultTheme;
   const systemDark = useSystemDark();
-  const resolvedTheme: 'light' | 'dark' = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
+  // Light by day, dark at night (#1415): the screen's own night, the one its
+  // idle night sky and dimming go by, whether or not it is idle.
+  const byNight = theme === DARK_AT_NIGHT;
+  const night = useScreenNight(byNight);
+  const resolvedTheme = resolveThemeMode(theme, { systemDark, night });
   const mounted = useHydrated();
   const [installedThemes, setInstalledThemes] = useState<Theme[]>([]);
   const [palette, setPaletteState] = useState<Theme>(
     () => getBuiltinTheme(DEFAULT_THEME_ID) ?? BUILTIN_THEMES[0]!,
   );
-  // A ref rather than an effect event: persistTheme is called from event
-  // handlers as well as the load effect.
-  const themeRef = useLatestRef(theme);
 
   // Apply the light/dark class. Not while hydrating: the inline script in
   // app/layout.tsx already set it from the same stored value before the first
@@ -140,7 +136,14 @@ export function ThemeProvider({
   useEffect(() => {
     if (!mounted) return;
     document.documentElement.classList.toggle('dark', resolvedTheme === 'dark');
-  }, [resolvedTheme, mounted]);
+    // For the first-paint script: a reload at night paints dark from the first frame.
+    if (byNight) {
+      try { localStorage.setItem(NIGHT_HINT_KEY, night ? '1' : '0'); } catch { /* storage refused: a light first frame */ }
+    }
+  }, [resolvedTheme, mounted, byNight, night]);
+
+  // The household's starting mode, for a screen being named to copy (#1415).
+  useEffect(() => { noteHouseholdDefaultMode(defaultTheme); }, [defaultTheme]);
 
   // Update theme and persist to localStorage
   const setTheme = (newTheme: ThemeMode) => writeStored(STORAGE_KEY, newTheme);
@@ -149,7 +152,7 @@ export function ThemeProvider({
   // household choice: every screen in the house should agree, and a new tablet
   // should pick it up without being configured.
   //
-  // Always writes all three fields. The settings row is replaced wholesale
+  // Always writes both fields. The settings row is replaced wholesale
   // rather than merged, so a write that names only `paletteId` deletes the
   // installed themes — and because the API requires `paletteId` to name a
   // builtin or a theme in the same write, such a write is also rejected
@@ -160,12 +163,10 @@ export function ThemeProvider({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          // Read through a ref, not the closure. The load effect runs once and
-          // persists from inside its own response handler, where the captured
-          // `theme` is still the pre-mount default — writing it back would
-          // reset the row's mode as a side effect of reading it.
+          // Light or dark is per screen, in localStorage. Old rows may still
+          // hold a `mode` field; nothing reads it, and this write drops it.
           key: THEME_SETTING_KEY,
-          value: { mode: themeRef.current, paletteId, installed },
+          value: { paletteId, installed },
         }),
       });
       return res.ok;

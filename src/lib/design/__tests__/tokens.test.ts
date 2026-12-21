@@ -186,6 +186,22 @@ describe('Paper palette', () => {
     }
   });
 
+  // An event on a Glass card is only a tint over the glass, with no ground of
+  // its own, so it fades with the card (#1442). Plain glass sits on the page
+  // background: over a photo a Glass card is water, checked above. Its text
+  // stays readable for every member colour.
+  it.each(MODES)('events on glass keep normal text readable for every member colour in %s', (mode) => {
+    // The ground this check models is the one globals.css gives a Glass card.
+    expect(css).toMatch(/\.widget-cell:is\(\[data-fill="glass"\], \[data-fill="frosted"\], \[data-fill="none"\]\) \{\s*--ds-event-ground: transparent;/);
+    const card = hslToHex(PAPER[mode].card);
+    const text = hslToHex(PAPER[mode]['card-foreground']);
+    const glass = mix(card, hslToHex(PAPER[mode].background), CARD.glassAlpha[mode]);
+    for (const { value, name } of MEMBER_COLOR_OPTIONS) {
+      const ratio = contrastRatioHex(text, mix(value, glass, EVENT.tint[mode]));
+      expect([name, ratio >= PAPER_CONTRAST_MIN]).toEqual([name, true]);
+    }
+  });
+
   it('the wallpaper draws the black layer the glass check assumes', () => {
     const wallpaper = fs.readFileSync(path.join(ROOT, 'src/components/layout/WallpaperBackground.tsx'), 'utf8');
     for (const dim of Object.values(PHOTO_DIM)) {

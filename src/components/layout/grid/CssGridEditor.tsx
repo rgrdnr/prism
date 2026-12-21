@@ -1,6 +1,6 @@
 'use client';
 
-import { createElement, useEffect, useMemo, useState, useCallback } from 'react';
+import { createElement, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { toast } from '@/components/ui/use-toast';
 import { ToastAction, type ToastActionElement } from '@/components/ui/toast';
 import { editorKeyAction, isTypingTarget } from './editorKeys';
@@ -25,10 +25,14 @@ import type { EditorTheme } from './gridEditorTypes';
 import { useEmptyWidgets } from './useEmptyWidgets';
 import { canHideWhenEmpty, hidesWhenEmpty } from './hideWhenEmpty';
 import type { WidgetConfig } from '@/lib/hooks/useLayouts';
+import { overlappingIds } from '../arrangement';
 
 type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'se' | 'sw';
 
 type EditMode = 'move' | 'resize';
+
+/** On <html> while a widget is dragged or resized; globals.css drops the card blur. */
+export const EDITOR_MOVING_CLASS = 'editor-moving';
 
 export interface CssGridEditorProps {
   layout: WidgetConfig[];
@@ -51,7 +55,22 @@ export interface CssGridEditorProps {
   idleToggles?: boolean;
   /** See CssGridDisplayProps: whether an unset widget hides when empty. */
   hideEmptyByDefault?: boolean;
+  /**
+   * The widgets that fade on the idle screen, drawn faint while the canvas
+   * shows it idle (#1348); faint rather than gone, so each can still be
+   * picked and set to stay.
+   */
+  fadedIds?: ReadonlySet<string>;
 }
+
+/** Set for the rest of this task, so the click a drop ends with is not a tap. */
+function markJustDragged(flag: { current: boolean }) {
+  flag.current = true;
+  setTimeout(() => { flag.current = false; }, 0);
+}
+
+/** How much of a fading widget the canvas still draws, idle (#1348). */
+export const CANVAS_FADED_OPACITY = 0.12;
 
 export function CssGridEditor({
   layout,
@@ -69,6 +88,7 @@ export function CssGridEditor({
   theme,
   idleToggles = false,
   hideEmptyByDefault = false,
+  fadedIds,
 }: CssGridEditorProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const { emptyIds, reporterFor } = useEmptyWidgets();
@@ -80,6 +100,15 @@ export function CssGridEditor({
 
   // Read by the drag and resize handlers, which outlive the render they start in.
   const layoutRef = useLatestRef(layout);
+
+  // No card blur while something moves (#1265, see .editor-moving in globals.css).
+  const moving = activeId !== null || resizePreview !== null;
+  useEffect(() => {
+    if (!moving) return;
+    const root = document.documentElement;
+    root.classList.add(EDITOR_MOVING_CLASS);
+    return () => root.classList.remove(EDITOR_MOVING_CLASS);
+  }, [moving]);
 
   const step = cellSize + margin;
 
@@ -129,6 +158,7 @@ export function CssGridEditor({
 
   // Cycle: unselected → move → resize → deselect
   const handleWidgetClick = useCallback((id: string) => {
+    if (justDragged.current) return;
     if (selectedWidget !== id) {
       onSelectWidget(id);
       setEditMode('move');
@@ -150,14 +180,33 @@ export function CssGridEditor({
     () => layout.filter(w => w.visible !== false),
     [layout],
   );
+  // Widgets on top of one another are tinted, so neither is lost (#1520).
+  const overlapping = useMemo(() => overlappingIds(layout), [layout]);
 
+  // The selected widget is brought into view, picked here or in the list (#1520).
+  useEffect(() => {
+    if (!selectedWidget) return;
+    document.querySelector(`[data-editor-widget="${selectedWidget}"]`)
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [selectedWidget]);
+
+  // The click a drag ends with must not count as a tap on the widget.
+  const justDragged = useRef(false);
+
+  // The first drag picks the widget up, selected or not (#1520).
   const handleDragStart = useCallback((event: DragStartEvent) => {
-    setActiveId(event.active.id as string);
-  }, []);
+    const id = event.active.id as string;
+    setActiveId(id);
+    if (selectedWidget !== id) {
+      onSelectWidget(id);
+      setEditMode('move');
+    }
+  }, [selectedWidget, onSelectWidget]);
 
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, delta } = event;
     setActiveId(null);
+    markJustDragged(justDragged);
 
     const deltaCol = Math.round(delta.x / step);
     const deltaRow = Math.round(delta.y / step);
@@ -284,10 +333,12 @@ export function CssGridEditor({
             isDragging={activeId === w.i}
             editMode={selectedWidget === w.i ? editMode : 'move'}
             onSelect={handleWidgetClick}
+            overlaps={overlapping.has(w.i)}
             onResizeStart={handleResizeStart}
             renderWidget={renderWidget}
             theme={theme}
             onToggleIdle={idleToggles ? handleToggleIdle : undefined}
+            faded={fadedIds?.has(w.i) ?? false}
             reportEmpty={reporterFor(w.i)}
             emptyHidden={!emptyIds.has(w.i) ? null
               : hidesWhenEmpty(w, hideEmptyByDefault) ? 'always'
@@ -360,9 +411,13 @@ interface DraggableWidgetProps {
   renderWidget: (widget: WidgetConfig) => React.ReactNode;
   theme: EditorTheme;
   onToggleIdle?: (id: string) => void;
+  /** Fades on the idle screen, which the canvas shows. */
+  faded?: boolean;
   reportEmpty: (empty: boolean) => void;
   /** Empty now and so hidden on the live screen, always or only when idle. */
   emptyHidden: 'always' | 'idle' | null;
+  /** Covers another widget, or is covered (#1520). */
+  overlaps?: boolean;
 }
 
 function DraggableWidget({
@@ -376,13 +431,16 @@ function DraggableWidget({
   renderWidget,
   theme,
   onToggleIdle,
+  faded = false,
   reportEmpty,
   emptyHidden,
+  overlaps = false,
 }: DraggableWidgetProps) {
   const inMoveMode = isSelected && editMode === 'move';
   const inResizeMode = isSelected && editMode === 'resize';
 
-  // Only attach dnd-kit drag listeners in move mode
+  // Drags in move mode, and unselected too, so the first drag moves it (#1520).
+  const draggable = !inResizeMode;
   const { attributes, listeners, setNodeRef } = useDraggable({
     id: widget.i,
     disabled: inResizeMode,
@@ -405,7 +463,7 @@ function DraggableWidget({
     <div
       ref={setNodeRef}
       data-editor-widget={widget.i}
-      className={`relative ${inResizeMode ? '' : 'cursor-grab active:cursor-grabbing'} ${ringClass} ${isDragging ? 'opacity-30' : ''}`}
+      className={`group relative ${inResizeMode ? '' : 'cursor-grab active:cursor-grabbing'} ${ringClass} ${isDragging ? 'opacity-30' : ''}`}
       style={{
         gridColumn: `${pos.x + 1} / span ${pos.w}`,
         gridRow: `${pos.y + 1} / span ${pos.h}`,
@@ -416,14 +474,20 @@ function DraggableWidget({
         ...widgetStyle,
       }}
       onClick={(e) => { e.stopPropagation(); onSelect(widget.i); }}
-      {...(inMoveMode ? listeners : {})}
-      {...(inMoveMode ? attributes : {})}
+      {...(draggable ? listeners : {})}
+      {...(draggable ? attributes : {})}
+      data-editor-overlap={overlaps || undefined}
     >
-      {/* Border overlay — dashed for move, solid for resize (accessible: pattern + color) */}
-      <div className={`absolute inset-0 z-10 border-2 ${
+      {/* On top of another widget: tinted, until it is moved off (#1520). */}
+      {overlaps && !isDragging && (
+        <div aria-hidden className="pointer-events-none absolute inset-0 z-10 rounded-lg bg-destructive/25 ring-2 ring-inset ring-destructive" data-editor-overlap-tint />
+      )}
+      {/* Border overlay: dashed for move, solid for resize (accessible: pattern + color).
+          An unselected widget has none until it is pointed at or focused (#1338). */}
+      <div data-editor-frame className={`absolute inset-0 z-10 border-2 ${
         isSelected
           ? inResizeMode ? 'border-solid border-warning' : 'border-dashed border-blue-500'
-          : `border-dashed ${theme.borderDash}`
+          : `border-none ${theme.borderDash}`
       } rounded-lg pointer-events-none`} />
 
       {/* Widget content — interactivity disabled in edit mode so a stray
@@ -435,8 +499,10 @@ function DraggableWidget({
       <WidgetBgOverrideProvider value={{ hasCustomBg, textColor: widget.textColor, textOpacity: widget.textOpacity, gridLineOpacity: widget.gridLineOpacity, cellBackgroundColor: widget.cellBackgroundColor, cellBackgroundOpacity: widget.cellBackgroundOpacity }}>
         <WidgetEmptyReportContext.Provider value={reportEmpty}>
           <div
-            className={`h-full w-full overflow-hidden ${textClass} ${outlineClass} ${emptyHidden ? 'opacity-50' : ''}`}
-            style={{ pointerEvents: 'none', ...contentStyle }}
+            className={`h-full w-full overflow-hidden transition-opacity duration-300 ${textClass} ${outlineClass} ${emptyHidden && !faded ? 'opacity-50' : ''}`}
+            style={{ pointerEvents: 'none', ...contentStyle, ...(faded ? { opacity: CANVAS_FADED_OPACITY } : {}) }}
+            data-faded={faded || undefined}
+            data-editor-content
           >
             {renderWidget(widget)}
           </div>

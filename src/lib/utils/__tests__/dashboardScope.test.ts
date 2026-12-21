@@ -62,7 +62,7 @@ describe('scopedHref', () => {
   it('covers every destination the navigation offers except settings', () => {
     for (const href of ['/calendar', '/tasks', '/chores', '/goals', '/shopping',
       '/meals', '/recipes', '/messages', '/photos', '/wishes', '/babysitter',
-      '/travel', '/weekend']) {
+      '/travel', '/weekend', '/maintenance']) {
       expect(scopedHref(href, '/d/kitchen')).toBe(`/d/kitchen${href}`);
     }
   });
@@ -129,5 +129,25 @@ describe('navigation from the Settings page (return token)', () => {
     expect(scopedHref('/calendar', '/settings')).toBe('/calendar');
     expect(scopedHref('/', '/settings')).toBe('/');
     expect(isNavActive('/settings', '/settings')).toBe(true);
+  });
+});
+
+// #1426: the calendars bounce from Settings lands on a plain page that keeps
+// the token (/calendar?from=kitchen&manage=calendars). The links there are
+// scoped to the display, and the open page must still be marked.
+describe('a plain page that carries the return token', () => {
+  const token = (slug: string) => params({ from: slug });
+
+  it('marks the open page as current', () => {
+    for (const page of ['/calendar', '/chores', '/shopping']) {
+      expect(isNavActive(page, page, token('kitchen'))).toBe(true);
+    }
+    expect(isNavActive('/calendar', '/calendar/week', token('kitchen'))).toBe(true);
+  });
+
+  it('marks nothing else, and Home stays the display', () => {
+    expect(isNavActive('/chores', '/calendar', token('kitchen'))).toBe(false);
+    expect(isNavActive('/', '/calendar', token('kitchen'))).toBe(false);
+    expect(scopedHref('/', '/calendar', token('kitchen'))).toBe('/d/kitchen');
   });
 });

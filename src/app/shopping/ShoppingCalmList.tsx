@@ -6,15 +6,20 @@
  * same as a person's heading on Chores. A tap anywhere on an item crosses it
  * off: the name strikes through, then it folds into "Checked off"; a tap there
  * puts it back. The pencil at the end of a row edits it, Delete included
- * (#1053), as on the Tasks and Chores widgets. The category cards stay behind
- * Manage.
+ * (#1053), as on the Tasks and Chores widgets. The categories themselves are
+ * behind Manage.
+ *
+ * Shopping mode (#1312) shows the same list with no pencil: in the store a
+ * row is only ticked, so the whole row is the target and a thumb at its end
+ * cannot open the edit form by mistake. The add field stays, for something
+ * remembered in the aisle (and the phone's round button focuses it).
  *
  * Adding asks where the item goes (#1070): the field gives way to the list's
  * categories, one tap files it and the field comes back. The item is saved
  * before the question, so walking away leaves it in Other, never lost.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pencil } from 'lucide-react';
+import { Pencil, Plus } from 'lucide-react';
 import { ListRow } from '@/components/ui/ListRow';
 import { Input } from '@/components/ui/input';
 import { mutedMark } from '@/lib/utils/color';
@@ -31,14 +36,15 @@ export function groupForCalmList(items: ShoppingItem[], order: string[]) {
   return { groups: cats.map((c) => ({ category: c, items: byCat.get(c)! })), inCart: items.filter((i) => i.checked) };
 }
 
-export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit, onAdd, onFile, label, color }: {
+export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit, onAdd, onFile, label, color, showChecked = true, focusAdd = false, onAddFocused }: {
   items: ShoppingItem[];
   /** This list's categories, in order. */
   order: string[];
   /** Every category, in order: the question offers them all, this list's first. */
   allCategories: string[];
   onToggle: (id: string) => void;
-  onEdit: (item: ShoppingItem) => void;
+  /** Opens the item's edit form; left out, the rows have no pencil (Shopping mode). */
+  onEdit?: (item: ShoppingItem) => void;
   /** Saves the item (in Other) and returns it, so it can then be filed. */
   onAdd: (name: string) => Promise<{ id: string } | unknown>;
   /** Moves a just-added item into a category. */
@@ -46,6 +52,11 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
   label: (category: string) => string;
   /** The category's colour; shown muted beside its heading. */
   color: (category: string) => string;
+  /** The page's Show / Hide Checked Items: hidden, the checked-off section is left out. */
+  showChecked?: boolean;
+  /** The page's Add was tapped before this list was on screen: focus the field once, then say so. */
+  focusAdd?: boolean;
+  onAddFocused?: () => void;
 }) {
   const [draft, setDraft] = useState('');
   // The item just added, waiting for its category; null shows the add field.
@@ -57,6 +68,12 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
     if (wasFiling.current && !filing) addRef.current?.focus();
     wasFiling.current = !!filing;
   }, [filing]);
+  useEffect(() => {
+    if (!focusAdd || !addRef.current) return;
+    addRef.current.scrollIntoView?.({ block: 'center' });
+    addRef.current.focus();
+    onAddFocused?.();
+  }, [focusAdd, filing, onAddFocused]);
   // Every category, this list's own first (#1076): a list that shows one
   // category would otherwise offer a single choice.
   const own = order.filter((c) => c !== 'other');
@@ -88,8 +105,8 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
         title={<span className={struck ? 'text-muted-foreground line-through' : undefined} data-shopping-struck={struck || undefined}>{item.name}</span>}
         meta={[item.quantity, item.unit].filter(Boolean).join(' ')}
         onClick={() => tick(item)}
-        editing
-        actions={
+        editing={!!onEdit}
+        actions={onEdit &&
           <button
             type="button"
             onClick={() => onEdit(item)}
@@ -139,6 +156,7 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
         </div>
       ) : (
         <form
+          className="flex items-center gap-2"
           onSubmit={async (e) => {
             e.preventDefault();
             const name = draft.trim();
@@ -156,6 +174,16 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
             className="min-h-[52px] rounded-full px-5 text-body"
             data-shopping-add
           />
+          {/* A button to tap, so adding never depends on the keyboard's Enter (#1585). */}
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            aria-label="Add to the list"
+            className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
+            data-shopping-add-button
+          >
+            <Plus className="h-5 w-5" aria-hidden />
+          </button>
         </form>
       )}
 
@@ -169,7 +197,7 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
         </section>
       ))}
 
-      {inCart.length > 0 && (
+      {showChecked && inCart.length > 0 && (
         <section className="flex flex-col" data-shopping-cart>
           <button
             type="button"

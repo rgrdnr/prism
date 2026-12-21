@@ -1,13 +1,16 @@
 'use client';
 
-import { useStoredString, writeStored } from '@/lib/hooks/useStoredValue';
+import { levelFromDim, shufflePool, type NightLevel } from '@/lib/screenDay';
+import type { ShuffleSource } from '@/lib/ambient';
+import { useScreenDay } from './useScreenDay';
 
 /**
  * Dim when idle (#691): at night the idle screen darkens, so a screen left on
  * all night is not a lamp in the room.
  *
- * Night is the dashboard's own rule (#1152), the one Today's veil and the
- * night backdrop go by, set in the editor's Through the day sheet. How dark is per screen: a bedroom may want more than the kitchen.
+ * Night, and how much darker, are the screen's own (#1345), kept in its day
+ * (lib/screenDay): a bedroom may want more than the kitchen, and a switch to
+ * another dashboard changes neither.
  *
  * A web page cannot turn the panel's backlight down or off; it can only draw
  * black over everything. On an OLED panel that is real dimming. On an LCD the
@@ -15,8 +18,6 @@ import { useStoredString, writeStored } from '@/lib/hooks/useStoredValue';
  *
  * Applies to both idle screens, the separate screensaver and a calm dashboard.
  */
-
-const LEVEL_KEY = 'prism-screensaver-dim';
 
 /** How much darker, as the opacity of the black drawn over the screen. */
 export const DIM_LEVELS: { raw: string; label: string }[] = [
@@ -40,13 +41,38 @@ export function dimAt(levelRaw: string | null, night: boolean): number {
   return night ? dimLevel(levelRaw) : 0;
 }
 
-const setLevel = (raw: string) => writeStored(LEVEL_KEY, raw);
+/** A level in percent as the raw value the choices use. */
+export function rawOfLevel(level: NightLevel): string {
+  return String(level / 100);
+}
 
+/**
+ * How much darker this screen goes at night, as one of the raw choices, and
+ * setting it, which writes the screen's day with the new level.
+ */
 export function useIdleDimSetting() {
-  const raw = useStoredString(LEVEL_KEY);
+  const { day, setDay } = useScreenDay();
   return {
-    level: DIM_LEVELS.some((l) => l.raw === raw) ? raw! : DEFAULT_DIM_LEVEL,
-    setLevel,
+    level: rawOfLevel(day.nightLevel),
+    setLevel: (raw: string) => {
+      const level = levelFromDim(raw);
+      if (level !== null) setDay({ ...day, nightLevel: level });
+    },
+  };
+}
+
+/**
+ * What Shuffle picks from on this screen (#1113), and the setter: by day, at
+ * night, or both when Shuffle shows at both.
+ */
+export function useShuffleSetting(which: 'day' | 'night' | 'both') {
+  const { day, setDay } = useScreenDay();
+  return {
+    pool: shufflePool(day, which === 'night'),
+    setPool: (pool: ShuffleSource[]) => setDay({
+      ...day,
+      shuffle: which === 'both' ? { day: pool, night: pool } : { ...day.shuffle, [which]: pool },
+    }),
   };
 }
 
@@ -54,12 +80,11 @@ export function useIdleDimSetting() {
  * The black layer itself, over everything and never in the way of a tap.
  *
  * It eases in slowly, so the room notices the screen settling rather than a
- * switch, and lifts quickly on a touch. The screensaver says when it is
- * night, rechecked each minute, so a screen already idle at dusk dims then.
+ * switch, and lifts quickly on a touch. How dark comes from the screen's
+ * scene (`screenStateAt`, #1344), rechecked each minute, so a screen already
+ * idle at dusk dims then.
  */
-export function IdleDim({ idle, night }: { idle: boolean; night: boolean }) {
-  const { level } = useIdleDimSetting();
-  const opacity = idle ? dimAt(level, night) : 0;
+export function IdleDim({ opacity }: { opacity: number }) {
   return (
     <div
       aria-hidden

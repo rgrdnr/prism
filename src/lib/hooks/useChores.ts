@@ -111,16 +111,18 @@ export function useChores(options: UseChoresOptions = {}): UseChoresResult {
           id: string;
           title: string;
           description: string | null;
-          category: 'cleaning' | 'laundry' | 'dishes' | 'yard' | 'pets' | 'trash' | 'other';
+          category: string;
           frequency: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'custom';
           customIntervalDays: number | null;
           lastCompleted: string | null;
           nextDue: string | null;
           nextDueTime: string | null;
+          roundDue?: string;
           timesPerDay?: number;
           doneToday?: number;
           kind?: 'chore' | 'reminder';
           pet?: { id: string; name: string; color: string } | null;
+          todayTicks?: Array<{ at: string; by: { name: string; color: string } }>;
           enabled: boolean;
           requiresApproval: boolean;
           pointValue: number;
@@ -149,10 +151,13 @@ export function useChores(options: UseChoresOptions = {}): UseChoresResult {
           lastCompleted: chore.lastCompleted ? new Date(chore.lastCompleted) : undefined,
           nextDue: chore.nextDue || undefined,
           nextDueTime: chore.nextDueTime ?? null,
+          // The round's normal day while it is postponed (#1185).
+          ...(chore.roundDue ? { roundDue: chore.roundDue } : {}),
           timesPerDay: chore.timesPerDay ?? 1,
           doneToday: chore.doneToday ?? 0,
           kind: chore.kind ?? 'chore',
           pet: chore.pet ?? null,
+          ...(chore.todayTicks ? { todayTicks: chore.todayTicks } : {}),
           enabled: chore.enabled,
           requiresApproval: chore.requiresApproval,
           pointValue: chore.pointValue,

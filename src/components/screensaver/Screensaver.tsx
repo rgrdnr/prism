@@ -5,7 +5,6 @@ import { focalOf } from '@/lib/photos/focalPoint';
 import { CENTRED, photoFrame } from '@/lib/photos/frame';
 import { coveredRects } from '@/lib/photos/frameDom';
 import { PhotoStage } from '@/components/layout/PhotoStage';
-import { isNightAt, nightRule } from '@/lib/throughTheDay';
 import { usePhotoTone } from '@/components/layout/WallpaperBackground';
 import { waterVars } from '@/lib/design/water';
 import * as React from 'react';
@@ -23,9 +22,8 @@ import { buildWidgetProps } from '@/components/dashboard/useWidgetProps';
 import { GRID_COLS } from '@/lib/constants/grid';
 import { CssGridDisplay } from '@/components/layout/grid/CssGridDisplay';
 import { CalendarPrefsScopeContext } from '@/lib/hooks/useCalendarWidgetPrefs';
-import { loadScreensaverLayout } from './screensaverStorage';
+import { usePhotoFrameArrangement } from './photoFrameArrangement';
 import { hidesWhenEmpty } from '@/components/layout/grid/hideWhenEmpty';
-import { shouldShowScreensaver } from './shouldShowScreensaver';
 import { rotate, showingCount } from './screensaverRotation';
 import { useScreensaverMotion } from './useScreensaverMotion';
 import { WidgetStage } from './WidgetStage';
@@ -37,13 +35,15 @@ import { useAutoPerformance, usePerformanceModeOn } from '@/lib/hooks/usePerform
 import { useScreenSafeZones } from '@/lib/hooks/useScreenSafeZones';
 import { useViewportSize } from '@/lib/hooks/useViewportSize';
 import { setDisplayIdle } from '@/lib/hooks/useDisplayIdle';
+import { useEditing } from '@/lib/hooks/useEditing';
 import { PollingScopeContext } from '@/lib/hooks/pollingScope';
 import { useResetOn } from '@/lib/hooks/useResetOn';
-import { useIdleSource, useSkyLocation } from './useIdleBackground';
-import { setCalmIdle, useActiveIdleBackground } from './calmMode';
-import { needsLocation } from '@/lib/idleBackground';
+import { useWallScene } from './useScene';
+import { setCalmIdle, setScreenResting } from './calmMode';
 import { IdleDim } from './idleDim';
+import { idleInk, PhotoShade } from './IdleBackdrop';
 
+import { AmbientBackdrop, isAmbientLook } from './AmbientBackdrop';
 // Only displays that choose the sky load its star catalogue.
 const NightSky = React.lazy(() => import('./nightSky/NightSky').then((m) => ({ default: m.NightSky })));
 
@@ -56,17 +56,27 @@ const NightSky = React.lazy(() => import('./nightSky/NightSky').then((m) => ({ d
  */
 export const SCREENSAVER_WIDGET_CLASS =
   'h-full w-full ' +
-  '**:bg-transparent! [&_.bg-card]:bg-white/10! [&_.border-border]:border-white/20! ' +
+  // Every backing goes, except one a widget marks to keep (data-keep-bg): a
+  // calendar's colour on its name chip, the bus widget's status dots.
+  '[&_*:not([data-keep-bg])]:bg-transparent! [&_.bg-card]:bg-white/10! ' +
   // Force white text for legibility over the photo — EXCEPT elements marked
   // data-keep-color (e.g. the birthdays "days until" urgency coloring), which
   // keep their own color but still get the shadow.
-  '[&_*:not([data-keep-color])]:text-(--ss-ink)! **:[text-shadow:0_1px_4px_rgba(0,0,0,0.75)]';
+  '[&_*:not([data-keep-color])]:text-(--ss-ink)! **:[text-shadow:0_1px_4px_rgba(0,0,0,0.75)] ';
+
+/**
+ * The widget outlines on the photo frame, as the screen's "Widget outlines"
+ * setting says: light borders when on, only the perimeter cleared when off
+ * (see .prism-no-outline in globals.css). The wall and the editor's preview
+ * both use this, so the preview shows what the wall will.
+ */
+export function screensaverOutlineClass(outlines: boolean): string {
+  return outlines ? '[&_.border-border]:border-white/20!' : 'prism-no-outline';
+}
 
 // Re-export storage utilities for consumers
 export {
   DEFAULT_SCREENSAVER_LAYOUT,
-  loadScreensaverLayout,
-  saveScreensaverLayout,
   getScreensaverPresets,
   saveScreensaverPreset,
   deleteScreensaverPreset,
@@ -85,21 +95,29 @@ export function Screensaver() {
   // has touched anything — so it yields to both.
   const { isAway } = useAwayMode();
   const { isActive: isBabysitter } = useBabysitterMode();
-  const idle = shouldShowScreensaver({ idle: idleNow, away: isAway, babysitter: isBabysitter });
-  // What shows behind it (#782), which can change with the time of day. When
-  // it is the dashboard itself (calm mode, #691) this decides when, and the
-  // dashboard does the showing, so there is no overlay to put up.
-  const background = useActiveIdleBackground();
-  const { lat, lon, eclipse } = useSkyLocation(needsLocation(background));
-  const source = useIdleSource(background, lat, lon, idle);
+  // Never idle while a dashboard is being edited here (#1342).
+  const editing = useEditing();
+  // What shows behind it (#782), which can change with the time of day. It is
+  // the screen's own day (#1345), so a switch to another dashboard does not
+  // change it. When it is the dashboard itself (calm mode, #691) this decides
+  // when, and the dashboard does the showing, so there is no overlay to put
+  // up. One function says what the screen shows (#1344): the look, night and
+  // the dim.
+  const scene = useWallScene({ idle: idleNow, away: isAway, sitter: isBabysitter, editing });
+  const { lat, lon, eclipse, night } = scene;
+  const idle = scene.state !== 'active';
+  const source = scene.look;
   const calm = source === 'dashboard';
   const showSky = source === 'sky';
-  // Under the sky or a black screen there are no photos to load.
-  const noPhotos = showSky || source === 'off';
+  // The drawn backgrounds (#1113).
+  const ambient = isAmbientLook(source) ? source : null;
+  // Only the photo frame loads photos.
+  const noPhotos = source !== 'photos';
   const isIdle = idle && !calm;
   useEffect(() => {
     setCalmIdle(idle && calm);
-    return () => setCalmIdle(false);
+    setScreenResting(idle);
+    return () => { setCalmIdle(false); setScreenResting(false); };
   }, [idle, calm]);
   // Going idle and waking are the fades Auto performance times.
   useAutoPerformance(idle);
@@ -156,21 +174,13 @@ export function Screensaver() {
       ? `/api/photos/${photos[currentIndex]!.id}/file`
       : '';
 
-  // Night by the dashboard's one rule (#1152): the warm ink (#929) and the dim.
-  const [nowTick, setNowTick] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNowTick(Date.now()), 60_000);
-    return () => clearInterval(t);
-  }, []);
-  useResetOn(idle, () => setNowTick(Date.now()));
-  const night = isNightAt(nightRule(background), new Date(nowTick), lat, lon);
   const tone = usePhotoTone(isIdle && src ? src : null);
   const shadeVars = waterVars(tone, 0.25);
 
   // Over both idle screens, so it is outside the overlay below and stays
   // mounted while a calm dashboard is idle. Same place in both returns, so it
   // keeps its state and eases out on waking.
-  const dim = <IdleDim idle={idle} night={night} />;
+  const dim = <IdleDim opacity={scene.dim} />;
   if (!isIdle) return <>{dim}{null}</>;
 
   // Night look "off" (#1152): nothing but black until a touch.
@@ -197,7 +207,7 @@ export function Screensaver() {
         }`}
         // Today's materials (#929): one ink, warm after dusk, and the shades
         // under the corners and the foot solved for this photo.
-        style={{ '--ss-ink': night ? 'rgb(255 226 190)' : 'white', ...shadeVars } as React.CSSProperties}
+        style={{ '--ss-ink': idleInk(night), ...shadeVars } as React.CSSProperties}
         data-screensaver-night={night || undefined}
         data-screensaver
       >
@@ -217,7 +227,13 @@ export function Screensaver() {
             zoomMs={pinnedId || screensaverInterval === 0 ? 0 : screensaverInterval * 1000}
           />
         )}
-        {showSky ? (
+        {ambient ? (
+          <>
+            <AmbientBackdrop look={ambient} night={night} lat={lat} />
+            {/* The photo frame's shades where text sits, so the ink reads on a light sky. */}
+            <PhotoShade />
+          </>
+        ) : showSky ? (
           <React.Suspense fallback={null}>
             <NightSky lat={lat} lon={lon} eclipse={eclipse} />
           </React.Suspense>
@@ -225,16 +241,7 @@ export function Screensaver() {
           // A light dim over the photo, and the shades only where text sits,
           // as on the wall (#799, #929). The sky is already dark where it matters.
           <>
-            <div className="pointer-events-none absolute inset-0 bg-black/25" />
-            <div
-              className="pointer-events-none absolute inset-0"
-              data-screensaver-shade
-              style={{ backgroundImage: [
-                'radial-gradient(45% 40% at 0% 0%, rgb(0 0 0 / var(--ds-shade-tl, 0.35)), transparent)',
-                'radial-gradient(45% 40% at 100% 0%, rgb(0 0 0 / var(--ds-shade-tr, 0.35)), transparent)',
-                'linear-gradient(to top, rgb(0 0 0 / var(--ds-shade-bottom, 0.35)), transparent 35%)',
-              ].join(', ') }}
-            />
+            <PhotoShade />
             {/* When it was taken, and where if shown (#958). */}
             <PhotoCaption photo={pinnedId ? { id: pinnedId, takenAt: null } : photos[currentIndex] ? { id: photos[currentIndex]!.id, takenAt: photos[currentIndex]!.takenAt } : null} />
           </>
@@ -288,7 +295,9 @@ function giveItBody(clone: HTMLElement) {
 }
 
 function ScreensaverGrid() {
-  const layout = useMemo(() => loadScreensaverLayout(), []);
+  // The arrangement of the dashboard the screen shows (#1346), which follows
+  // that dashboard: an edit from another device arrives without a reload.
+  const layout = usePhotoFrameArrangement();
   // The editor's Screen frame for this screen's orientation: what the layout
   // was sized against, so it is what gets fitted to the screen.
   const { zones } = useScreenSafeZones();
@@ -388,9 +397,10 @@ function ScreensaverGrid() {
   // copy of all of it. The overlay used to be up for seconds at a time, so the
   // waste was a burst; it is worth fixing on a display that is never closed.
   //
-  // deferRest is off because the screensaver's widget set is fixed for as long
-  // as it is mounted, so the usual two-second "enable everything" catch-up has
-  // nothing to catch up on and would simply undo the gating.
+  // deferRest is off because the screensaver's widget set changes only when
+  // its dashboard's arrangement does, and then this set changes with it, so
+  // the usual two-second "enable everything" catch-up has nothing to catch up
+  // on and would simply undo the gating.
   const visibleWidgets = useMemo(
     () => new Set(layout.filter((w) => w.visible !== false).map((w) => w.i)),
     [layout],
@@ -424,7 +434,7 @@ function ScreensaverGrid() {
     const reg = WIDGET_REGISTRY[w.i];
     if (!reg) return null;
     const Component = reg.component;
-    const rawProps = { ...widgetProps[w.i] || {}, gridW: w.w, gridH: w.h };
+    const rawProps = { ...widgetProps[w.i] || {}, gridW: w.w, gridH: w.h, ...(w.settings ? { settings: w.settings } : {}) };
     // Strip interactive callbacks — screensaver widgets are display-only
     const {
       onAddClick, onAddMeal, onListChange, onItemToggle, onTaskToggle,
@@ -442,13 +452,10 @@ function ScreensaverGrid() {
           className={'h-full w-full prism-screensaver-flat '
             // Only the waterline cuts into a widget, so only it needs the room.
             + (waterClear && motion === 'liquid' ? 'prism-water-clear ' : '') + '[&_*:not([data-keep-bg])]:bg-transparent! [&_.bg-card]:bg-white/10! '
-            + (outlines
-              ? '[&_.border-border]:border-white/20!'
-              // Only the perimeter — see .prism-no-outline in globals.css. This
-              // was `**:border-transparent!`, which is every element in the
-              // widget: it wiped the rules between table rows and left the
-              // outline of the card, the exact opposite of what it says.
-              : 'prism-no-outline')}
+            // Only the perimeter when off. This was `**:border-transparent!`,
+            // which is every element in the widget: it wiped the rules between
+            // table rows and left the outline of the card.
+            + screensaverOutlineClass(outlines)}
           prepare={giveItBody}
         >
           <Component {...props} />

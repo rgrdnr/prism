@@ -27,15 +27,20 @@ import { SunArc } from './SunArc';
 import { TodayList } from './TodayList';
 import { ComingDays } from './ComingDays';
 import { QuietLines } from './QuietLines';
-import { CalendarBoard } from './CalendarBoard';
-import type { BirthdayLike, ChoreLike } from '@/lib/today/quietLines';
+import type { BirthdayLike, ChoreLike, TaskLike } from '@/lib/today/quietLines';
 
 /** The parts a Today layout can show, by widget id. */
-export const TODAY_PARTS = ['clock', 'weather', 'calendar', 'birthdays', 'chores', 'shopping'] as const;
+export const TODAY_PARTS = ['clock', 'weather', 'calendar', 'birthdays', 'chores', 'shopping', 'tasks'] as const;
 
 export function isPartShown(parts: WidgetConfig[], id: string): boolean {
   const part = parts.find((p) => p.i === id);
   return !!part && part.visible !== false;
+}
+
+/** The shopping list Glance counts, chosen in its Widgets sheet (#1497). */
+export function shoppingListId(parts: WidgetConfig[]): string | undefined {
+  const id = parts.find((p) => p.i === 'shopping')?.settings?.listId;
+  return typeof id === 'string' && id ? id : undefined;
 }
 
 /** Whether a part stays on screen while the wall is idle (#927). */
@@ -65,8 +70,8 @@ export function TodayScene({
   onOpenEvent,
   household,
   idle = false,
-  kind = 'today',
   topOffset = 0,
+  bottomOffset = 0,
   drift = false,
   night = false,
 }: {
@@ -79,9 +84,11 @@ export function TodayScene({
   /** Chores, the shopping list and birthdays, for the quiet lines (#911). */
   household?: {
     chores: ChoreLike[];
+    tasks?: TaskLike[];
     lists: Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>;
     birthdays: BirthdayLike[];
     onTickChore?: (choreId: string) => void;
+    onTickTask?: (taskId: string) => void;
     onAddShopping?: () => void;
   };
   /**
@@ -90,10 +97,10 @@ export function TodayScene({
    * only wakes it.
    */
   idle?: boolean;
-  /** Today's arc and sentences, or the Calendar layout's board (#931). */
-  kind?: 'today' | 'calendar';
   /** Height of the bar above the scene, when it shows. */
   topOffset?: number;
+  /** Room kept below the scene for a dock that stays on screen (#1232). */
+  bottomOffset?: number;
   /**
    * Burn-in drift while idle: the same slow 4px figure eight the grid's
    * widgets make, on everything the scene draws, so the clock, weather and
@@ -142,15 +149,26 @@ export function TodayScene({
       data-today-scene
       className={`relative w-full overflow-hidden ${idle ? 'pointer-events-none' : ''}`}
       style={{
-        height: `calc(100dvh - ${topOffset}px)`,
+        height: `calc(100dvh - ${topOffset + bottomOffset}px)`,
         textShadow: 'var(--ds-idle-text-shadow)',
         color: night ? 'rgb(255 226 190)' : 'white',
       }}
       data-today-idle={idle || undefined}
-      data-today-kind={kind}
+      data-today-kind="today"
       data-today-night={night || undefined}
     >
       {night && <div className="absolute inset-0 bg-black/60" aria-hidden data-today-veil />}
+      {/* A soft shade behind the day on the left (#1186): the photo's own shade
+          darkens the corners and the foot, and over a bright sky or fog the
+          smaller lines of Next and Later today washed out. Night has its veil. */}
+      {!night && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          aria-hidden
+          data-today-shade
+          style={{ backgroundImage: 'radial-gradient(50% 55% at 0% 45%, rgb(0 0 0 / 0.38), transparent)' }}
+        />
+      )}
       {/* Everything drawn on the photo, in one layer that drifts while idle. */}
       <div ref={driftRef} className="absolute inset-0 duration-1000" data-today-drift>
       {isPartShown(parts, 'clock') && (
@@ -159,7 +177,7 @@ export function TodayScene({
           <time
             className="font-medium leading-none tabular-nums tracking-[-0.02em] whitespace-nowrap"
             // Smaller on the Calendar layout, to give the board its height (#931).
-            style={{ fontFamily: 'var(--font-display)', fontSize: kind === 'calendar' ? 'max(var(--text-floor), min(6rem, 10vw))' : 'max(var(--text-floor), min(8rem, 14vw))' }}
+            style={{ fontFamily: 'var(--font-display)', fontSize: 'max(var(--text-floor), min(8rem, 14vw))' }}
             data-today-clock
           >
             {dayHalfFirst && dayHalfSpan}
@@ -184,30 +202,8 @@ export function TodayScene({
         </div>
       )}
 
-      {/* The Calendar layout (#931): the board under the corners. */}
-      {kind === 'calendar' && isPartShown(parts, 'calendar') && (
-        <div className={`absolute bottom-[4.5rem] left-[3rem] right-[3rem] top-[11.5rem] ${fades}`} style={{ zoom }} data-calendar-layout>
-          <CalendarBoard
-            events={events}
-            now={now}
-            onOpenEvent={onOpenEvent}
-            headingEnd={household && (
-              <QuietLines
-                inline
-                chores={isPartShown(parts, 'chores') ? household.chores : []}
-                lists={isPartShown(parts, 'shopping') ? household.lists : []}
-                birthdays={[]}
-                now={now}
-                onTickChore={household.onTickChore}
-                onAddShopping={household.onAddShopping}
-              />
-            )}
-          />
-        </div>
-      )}
-
       {/* Simple leads with today as a list (#1030): Next, then later today. */}
-      {kind === 'today' && isPartShown(parts, 'calendar') && !showArc && (
+      {isPartShown(parts, 'calendar') && !showArc && (
         <div
           className={`absolute left-[3rem] w-[min(58%,62rem)] transition-[top,opacity] duration-1000 portrait:right-[3rem] portrait:w-auto ${idle ? 'top-[40%] portrait:top-[22%]' : 'top-[28%] portrait:top-[14%]'} ${idle && !staysIdle(parts, 'calendar') ? 'opacity-0' : ''}`}
           style={{ zoom }}
@@ -218,7 +214,7 @@ export function TodayScene({
       )}
 
       {/* The day as the sun's path (#909), now an option (#1030), margin to margin across the middle. */}
-      {kind === 'today' && isPartShown(parts, 'calendar') && showArc && (
+      {isPartShown(parts, 'calendar') && showArc && (
         <div
           className={`absolute left-[3rem] right-[3rem] h-[38%] transition-[top,opacity] duration-1000 portrait:h-[26%] ${idle ? 'top-[44%] portrait:top-[24%]' : 'top-[30%] portrait:top-[14%]'} ${idle && !staysIdle(parts, 'calendar') ? 'opacity-0' : ''}`}
           data-today-arc
@@ -228,21 +224,24 @@ export function TodayScene({
       )}
 
       {/* Quiet lines (#911), bottom right. */}
-      {kind === 'today' && household && (
+      {household && (
         <div className="absolute bottom-[3rem] right-[3rem]" style={{ zoom }}>
           <QuietLines
             chores={isPartShown(parts, 'chores') && (!idle || staysIdle(parts, 'chores')) ? household.chores : []}
             lists={isPartShown(parts, 'shopping') && (!idle || staysIdle(parts, 'shopping')) ? household.lists : []}
+            listId={shoppingListId(parts)}
             birthdays={isPartShown(parts, 'birthdays') && (!idle || staysIdle(parts, 'birthdays')) ? household.birthdays : []}
             now={now}
             onTickChore={household.onTickChore}
+            tasks={isPartShown(parts, 'tasks') && (!idle || staysIdle(parts, 'tasks')) ? household.tasks : []}
+            onTickTask={household.onTickTask}
             onAddShopping={household.onAddShopping}
           />
         </div>
       )}
 
       {/* The coming days as sentences (#805), bottom left. */}
-      {kind === 'today' && isPartShown(parts, 'calendar') && (
+      {isPartShown(parts, 'calendar') && (
         <div
           // Portrait (#934): the sentences take the width, below the arc.
           className={`absolute bottom-[3rem] left-[3rem] w-[min(56%,60rem)] portrait:bottom-auto portrait:right-[3rem] portrait:top-[46%] portrait:w-auto ${fades}`}

@@ -20,9 +20,15 @@
  * settings as stored. The server merges per key, so an edit here and one from
  * a phone to different settings both survive. Two edits to the same setting:
  * the later one wins.
+ *
+ * Light or dark is kept as Light or Dark, never "follow the system" (#1340):
+ * a laptop editing the screen cannot know the wall's system setting, so the
+ * wall settles it before each round, as what it shows now.
  */
 import { readStored, writeStored } from '@/lib/hooks/useStoredValue';
+import { DARK_AT_NIGHT, householdDefaultMode } from '@/lib/themes/themeMode';
 import { diffSettings, SCREEN_SETTING_KEYS, type ScreenSettings } from './screenSettings';
+import { samePlan, type ScreenPlan, type ScreenSwitch } from '@/lib/screenSwitches';
 
 /** The settings this browser last agreed with the server on, and for which screen. */
 const BASE_KEY = 'prism:display-sync-base';
@@ -32,7 +38,12 @@ const MIN_RELOAD_GAP_MS = 60 * 1000;
 
 export type SyncBase = {
   displayId: string;
+  /** The dashboard it shows (#1282); null or missing is the household default. */
   dashboardId?: string | null;
+  /** The dashboard it shows while turned upright (#1569); missing is the same as dashboardId. */
+  portraitDashboardId?: string | null;
+  /** Dashboards it switches to for a while; missing is none. */
+  switches?: ScreenSwitch[];
   settings: ScreenSettings;
   settingsUpdatedAt: string | null;
 };
@@ -44,6 +55,46 @@ export function readLocalSettings(): ScreenSettings {
     if (raw !== null) out[key] = raw;
   }
   return out;
+}
+
+const THEME_KEY = 'prism-theme';
+const DARK_QUERY = '(prefers-color-scheme: dark)';
+
+/**
+ * The Light or Dark a named screen stores in place of what it has (#1340), or
+ * null when it already has one. `system` becomes what the system says now; no
+ * value (or one nobody wrote) becomes what the screen shows now, which is the
+ * household's "New screens start as", copied once. Light by day, dark at night
+ * (#1415) is kept as it is, and copied as it is when the household starts new
+ * screens on it: it depends only on the screen's own night, which a laptop
+ * can know.
+ */
+export function concreteThemeMode(
+  stored: string | null, systemDark: boolean, showsDark: boolean, householdDefault: string = 'system',
+): 'light' | 'dark' | typeof DARK_AT_NIGHT | null {
+  if (stored === 'light' || stored === 'dark' || stored === DARK_AT_NIGHT) return null;
+  if (stored === 'system') return systemDark ? 'dark' : 'light';
+  if (householdDefault === DARK_AT_NIGHT) return DARK_AT_NIGHT;
+  return showsDark ? 'dark' : 'light';
+}
+
+function themeToSettle(): ReturnType<typeof concreteThemeMode> {
+  try {
+    return concreteThemeMode(
+      readStored(THEME_KEY),
+      window.matchMedia(DARK_QUERY).matches,
+      document.documentElement.classList.contains('dark'),
+      householdDefaultMode(),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** Write this screen's light or dark as one a named screen keeps, if it is not one yet. */
+export function settleThemeMode(): void {
+  const next = themeToSettle();
+  if (next) writeStored(THEME_KEY, next);
 }
 
 export function loadBase(): SyncBase | null {
@@ -66,6 +117,11 @@ function saveBase(base: SyncBase | null): void {
   }
 }
 
+/** The dashboard and switches in a base, as a plan; missing parts are the defaults. */
+export function planOf(base: Pick<SyncBase, 'dashboardId' | 'portraitDashboardId' | 'switches'> | null): ScreenPlan {
+  return { dashboardId: base?.dashboardId ?? null, portraitDashboardId: base?.portraitDashboardId ?? null, switches: base?.switches ?? [] };
+}
+
 /** Forget the base, e.g. when this browser is named, renamed into another screen, or forgotten. */
 export function resetSyncBase(): void {
   saveBase(null);
@@ -74,13 +130,15 @@ export function resetSyncBase(): void {
 /** Does this browser have changes the server has not seen? */
 export function hasLocalChanges(): boolean {
   const base = loadBase();
-  if (!base) return true;
+  if (!base || themeToSettle() !== null) return true;
   return Object.keys(diffSettings(base.settings, readLocalSettings())).length > 0;
 }
 
 type SyncResponse = {
   displayId: string;
-  dashboardId: string | null;
+  dashboardId?: string | null;
+  portraitDashboardId?: string | null;
+  switches?: ScreenSwitch[];
   settings: ScreenSettings;
   settingsUpdatedAt: string | null;
 };
@@ -88,8 +146,8 @@ type SyncResponse = {
 export type SyncResult = {
   /** Keys whose value came from the server. */
   applied: string[];
-  /** The screen's dashboard was changed elsewhere since the last sync. */
-  dashboardChanged: boolean;
+  /** The screen was given another dashboard or other switches elsewhere since the last sync. */
+  planChanged: boolean;
 };
 
 async function post(changes: Record<string, string | null>, baseDisplayId: string | null): Promise<SyncResponse | null> {
@@ -117,26 +175,34 @@ async function post(changes: Record<string, string | null>, baseDisplayId: strin
  * another screen, which the server sees from baseDisplayId.
  */
 export async function syncScreenSettings(): Promise<SyncResult> {
+  settleThemeMode();
   const base = loadBase();
   const local = readLocalSettings();
 
   const result = await post(base ? diffSettings(base.settings, local) : local, base?.displayId ?? null);
-  if (!result) return { applied: [], dashboardChanged: false };
+  if (!result) return { applied: [], planChanged: false };
 
+  // A setting changed here while the request was out keeps its new value: it
+  // differs from the base saved below, so the next round sends it. Writing
+  // the server's older value over it lost the change for good.
+  const now = readLocalSettings();
   const applied: string[] = [];
-  for (const [key, value] of Object.entries(diffSettings(readLocalSettings(), result.settings))) {
+  for (const [key, value] of Object.entries(diffSettings(now, result.settings))) {
+    const k = key as keyof ScreenSettings;
+    if (now[k] !== local[k]) continue;
     writeStored(key, value ?? null);
     applied.push(key);
   }
 
-  const dashboardChanged = base?.displayId === result.displayId && (base.dashboardId ?? null) !== result.dashboardId;
+  const plan = planOf(result);
+  const planChanged = base?.displayId === result.displayId && !samePlan(planOf(base), plan);
   saveBase({
     displayId: result.displayId,
-    dashboardId: result.dashboardId,
+    ...plan,
     settings: result.settings,
     settingsUpdatedAt: result.settingsUpdatedAt,
   });
-  return { applied, dashboardChanged };
+  return { applied, planChanged };
 }
 
 /**

@@ -15,7 +15,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as bcrypt from 'bcryptjs';
 import * as schema from './schema';
-import { DB_SESSION_PARAMS } from './client';
+import { DB_INFER_TYPES, DB_SESSION_PARAMS } from './client';
 import { afternoonTripEvents } from './seedBusTrip';
 
 const connectionString = process.env.DATABASE_URL;
@@ -24,7 +24,7 @@ if (!connectionString) {
   throw new Error('DATABASE_URL environment variable is not set');
 }
 
-const client = postgres(connectionString, { connection: DB_SESSION_PARAMS });
+const client = postgres(connectionString, { connection: DB_SESSION_PARAMS, infer: DB_INFER_TYPES });
 const db = drizzle(client, { schema });
 
 // ─── Date helpers ──────────────────────────────────────────────────────────
@@ -983,7 +983,7 @@ async function seed() {
   console.log('Creating default settings...');
 
   await db.insert(schema.settings).values([
-    { key: 'theme',    value: { mode: 'system' } },
+    { key: 'theme',    value: {} },
     { key: 'location', value: { city: 'Springfield', state: 'IL', country: 'US' } },
     { key: 'security', value: { requirePinForEvents: true, requirePinForDelete: true, requirePinForSettings: true, sessionTimeout: 30 } },
     // Mark setup as complete so the dashboard doesn't redirect to /setup.
@@ -995,8 +995,15 @@ async function seed() {
     // a seeded instance shows signed-out visitors no layouts at all.
     { key: 'displayUserId', value: alex.id },
   ]);
+  // How a new or unnamed screen idles (#1345): photos, not darker, as an
+  // install from before calm mode has it, so the suites that drive the photo
+  // frame keep finding it. A fresh database already has the new-install row.
+  // The shape is ScreenDay (src/lib/screenDay.ts), on the default night rule.
+  const startingDay = { day: 'photos', night: 'photos', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 0 };
+  await db.insert(schema.settings).values({ key: 'screenStartingDay', value: startingDay })
+    .onConflictDoUpdate({ target: schema.settings.key, set: { value: startingDay } });
 
-  console.log(`  Created 5 settings (including setupComplete and displayUserId)`);
+  console.log(`  Created 6 settings (including setupComplete and displayUserId)`);
 
   // ─── LAYOUTS ──────────────────────────────────────────────────────────────
   console.log('Creating default layout...');

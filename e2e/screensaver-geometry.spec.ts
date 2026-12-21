@@ -1,10 +1,12 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, request, type APIRequestContext, type FrameLocator, type Page } from './helpers/test';
+import { canvasShows, onCanvas } from './helpers/canvasEditor';
 import { getFirstParent, getSeededParentId, verifySettingsPinViaAPI } from './helpers/auth';
 import {
   facingFor, localSiderealTime, moonPosition, project, toHorizontal,
 } from '../src/components/screensaver/nightSky/sky';
 import { FIGURES } from '../src/components/screensaver/nightSky/catalog';
 import type { IdleBackground } from '../src/lib/idleBackground';
+import { waitForQuiet } from './helpers/network';
 import { FIRST_SCREEN_TEMPLATE } from '../src/lib/constants/layoutTemplates';
 
 /**
@@ -23,36 +25,136 @@ import { FIRST_SCREEN_TEMPLATE } from '../src/lib/constants/layoutTemplates';
  */
 
 /**
- * Open the layout editor the way a person does: on the wall that is the
- * dock's Menu, then More, then Edit layout (#922).
+ * Open the layout editor on the dashboard this page shows, by its edit link
+ * (`?edit=1`), as Edit does: on the canvas (#1283), the dashboard in a frame
+ * at a screen's size, the panels beside it, one of them always open. The
+ * dock's way there (Menu, More, Edit layout) is dock.spec.ts's. Returns the frame.
  */
-async function openEditor(page: Page) {
-  // Landscape walls have the dock; portrait keeps its bar until #924.
-  const menu = page.locator('[data-dock-menu]');
-  const bar = page.getByLabel('Edit layout');
-  await expect(menu.or(bar).first()).toBeVisible({ timeout: 60000 });
-  if (await menu.isVisible()) {
-    await menu.click();
-    await page.locator('[data-dock-more]').click();
-    await page.locator('[data-dock-more-panel] [data-screen-job="edit"]').click();
-  } else {
-    await bar.click();
-  }
+async function openEditor(page: Page, widget?: string): Promise<FrameLocator> {
+  await page.goto(`${new URL(page.url()).pathname}?edit=1`);
+  return onCanvas(page, widget);
 }
 
-/** The editing bar's sheets (#1151). */
-async function openSheet(page: Page, id: 'dashboard' | 'widgets' | 'day' | 'look' | 'more') {
+/** The editor's panels (#1151), by their tabs. */
+async function openSheet(page: Page, id: 'screen' | 'widgets' | 'look') {
   await page.locator(`[data-editor-open="${id}"]`).click();
   await expect(page.locator(`[data-editor-sheet="${id}"]`)).toBeVisible();
 }
-async function closeSheet(page: Page) {
-  await page.locator('[data-editor-sheet] button[aria-label="Close"]').click();
-  await expect(page.locator('[data-editor-sheet]')).toHaveCount(0);
-}
 const done = (page: Page) => page.locator('[data-editor-done]');
+/** A plain weather answer, for when the weather service refuses (a daily limit, say). */
+const STAND_IN_WEATHER = {
+  location: 'Springfield',
+  current: { temperature: 60, feelsLike: 59, condition: 'clear', humidity: 50, windSpeed: 5, description: 'Clear' },
+  forecast: [],
+  hourly: [],
+  units: { temperature: 'F', windSpeed: 'mph', precipitation: 'in' },
+  lastUpdated: '2026-06-21T12:00:00Z',
+};
+
+/**
+ * Weather at a made-up place, so the sky is drawn where these tests look for
+ * it. The real answer is kept when the weather service gives one; when it
+ * refuses, a plain one stands in, or the sky would fall back to a place
+ * guessed from the time zone.
+ */
+async function weatherAt(page: Page, place: Record<string, unknown>) {
+  await page.route('**/api/weather*', async (route) => {
+    const response = await route.fetch().catch(() => null);
+    const real = response?.ok() ? await response.json() as Record<string, unknown> : STAND_IN_WEATHER;
+    return route.fulfill({ json: { ...real, ...place } });
+  });
+}
+
+/** Done on the canvas goes back to the dashboard. */
+const backOn = (page: Page, slug: string) => page.waitForURL((u) => u.pathname === `/d/${slug}`, { timeout: 60_000 });
+
+/**
+ * Names this browser as a screen showing `dashboardId`, for the settings that
+ * are a screen's own (Idle after, Darker at night), and opens that screen's editor
+ * on the dashboard (#1283). Returns the frame and a remover for the screen.
+ */
+async function editAsScreen(page: Page, dashboardId: string): Promise<{ frame: FrameLocator; removeScreen: () => Promise<unknown> }> {
+  await verifySettingsPinViaAPI(page, (await getFirstParent(page)).name, PIN);
+  const named = await page.request.post('/api/displays', { data: { name: `Screensaver e2e ${Date.now()}` } });
+  expect(named.ok(), 'precondition: this browser is named').toBe(true);
+  const id: string = (await named.json()).display?.id ?? (await (await page.request.get('/api/displays')).json()).currentId;
+  // The day this browser was seeded with, as its first sync would carry it up (#1345).
+  const day = seededDays.get(page);
+  expect((await page.request.patch(`/api/displays/${id}`, {
+    data: { dashboardId, ...(day ? { settings: { 'prism-screen-day': day } } : {}) },
+  })).ok()).toBe(true);
+  await page.goto(`/screens/${id}?dashboard=${dashboardId}`);
+  const frame = await onCanvas(page);
+  return { frame, removeScreen: () => page.request.delete(`/api/displays/${id}`) };
+}
 
 const HAS_TEST_DB = process.env.E2E_HAS_TEST_DB === '1';
+
+// A browser that has not run since v1.30.1 carries the arrangement it kept
+// onto the dashboard it shows (#1154), which would then stay on the shared
+// seeded dashboard for every later test. Each browser here has already run,
+// except in the upgrade test.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('prism-screensaver-carried', '1'));
+});
 const PIN = process.env.E2E_PIN || '1234';
+
+/**
+ * Every dashboard comes with this photo frame arrangement, as the server
+ * would send it once saved there: the photo frame reads it from the
+ * dashboard, never from the browser (#1346). Only the reads are answered so,
+ * so nothing is saved onto the shared seeded dashboard. Calling it again
+ * replaces the arrangement.
+ */
+const LAYOUTS_URL = /\/api\/layouts(\?.*)?$/;
+async function arrangedAs(page: Page, widgets: unknown[]) {
+  await page.unroute(LAYOUTS_URL);
+  await page.route(LAYOUTS_URL, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const body = await response.json() as { layouts?: Record<string, unknown>[] };
+    body.layouts = (body.layouts ?? []).map((l) => ({ ...l, screensaverWidgets: widgets }));
+    return route.fulfill({ response, json: body });
+  });
+}
+
+/**
+ * This browser's screen idles so (#1345): its day is a screen setting, not
+ * the dashboard's, written once per tab so a day the editor saves survives a
+ * reload. A screen named in the test carries it up on its first sync.
+ */
+async function screenIdles(page: Page, bg: IdleBackground, nightLevel: 0 | 25 | 50 | 75 = 0) {
+  const pair = 'source' in bg
+    ? { day: bg.source, night: bg.source, switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 } }
+    : bg;
+  const day = JSON.stringify({ ...pair, nightLevel });
+  seededDays.set(page, day);
+  // A browser with no name goes by the household's day, and its editor edits
+  // that day (#1527): seeded there, and put back after each test.
+  await household((api) => api.patch('/api/settings', { data: { key: 'screenStartingDay', value: JSON.parse(day) } }));
+}
+const seededDays = new WeakMap<Page, string>();
+
+/** Runs `fn` signed in as a parent in a context of its own, so the page's own sign-in is left alone. */
+async function household<T>(fn: (api: APIRequestContext) => Promise<T>): Promise<T> {
+  const api = await request.newContext({ baseURL: test.info().project.use.baseURL });
+  try {
+    expect((await api.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } })).ok()).toBe(true);
+    return await fn(api);
+  } finally { await api.dispose(); }
+}
+
+/** The day an unnamed browser goes by: the household's (#1527). */
+async function storedDay(_page: Page): Promise<unknown> {
+  return household(async (api) => (await (await api.get('/api/settings')).json()).settings?.screenStartingDay ?? null);
+}
+
+// Each test starts on the household day as seeded and leaves it so.
+let householdDay: unknown;
+test.beforeEach(async () => { householdDay = await storedDay(null as unknown as Page); });
+test.afterEach(async () => {
+  if (householdDay != null) await household((api) => api.patch('/api/settings', { data: { key: 'screenStartingDay', value: householdDay } }));
+});
 
 /** Inside both default frames (48x27 landscape, 36x64 portrait) and short of
  *  their right and bottom edges, which is what the old fit got wrong. */
@@ -64,8 +166,9 @@ const LAYOUT = [
 
 type Box = { x: number; y: number; w: number; h: number };
 
-async function boxes(page: Page, selector: string): Promise<Record<string, Box>> {
-  return page.evaluate((sel) => {
+/** Each widget's box, in the page's or a frame's own coordinates. */
+async function boxes(where: Page | FrameLocator, selector: string): Promise<Record<string, Box>> {
+  return where.locator('body').evaluate((_, sel) => {
     const out: Record<string, { x: number; y: number; w: number; h: number }> = {};
     document.querySelectorAll(sel).forEach((el) => {
       const id = el.getAttribute('data-editor-widget') || el.getAttribute('data-widget');
@@ -76,35 +179,46 @@ async function boxes(page: Page, selector: string): Promise<Record<string, Box>>
   }, selector);
 }
 
-async function openScreensaverEditor(page: Page, orientation: 'landscape' | 'portrait') {
+/** The canvas size each orientation is edited at: the screen's own size. */
+const CANVAS = {
+  landscape: { width: 1920, height: 1080 },
+  portrait: { width: 800, height: 1280 },
+} as const;
+
+async function openScreensaverEditor(page: Page, orientation: 'landscape' | 'portrait', outlines?: 'off') {
   const login = await page.request.post('/api/auth/login', {
     data: { userId: getSeededParentId(), pin: PIN },
   });
   expect(login.ok(), 'precondition: login must succeed before measuring').toBe(true);
-  await page.addInitScript((layout) => {
-    // Once per test: the editor writes this key itself after load.
+  await arrangedAs(page, LAYOUT);
+  await page.addInitScript(({ outlines }) => {
     if (sessionStorage.getItem('ss-geometry-seeded')) return;
-    localStorage.setItem('prism-screensaver-layout', JSON.stringify(layout));
     // Drift is on by default and would move the live widgets off their places.
     localStorage.setItem('prism-screensaver-drift', 'off');
+    if (outlines) localStorage.setItem('prism-screensaver-outlines', outlines);
     sessionStorage.setItem('ss-geometry-seeded', '1');
-  }, LAYOUT);
-  await page.goto('/');
-  await openEditor(page);
-  // The seeded dashboard shows the screensaver over photos, so the resting
-  // screen (Through the day) arranges its layout; it stays after the sheet closes.
-  await openSheet(page, 'day');
-  await closeSheet(page);
-  await expect(page.locator('[data-editor-resting]')).toBeVisible();
+  }, { outlines });
   // The guide orientation is saved on the dashboard, so another test may have
-  // left it either way.
+  // left it either way. Its control is gone (#1350): set it as saved.
+  const all = (await (await page.request.get('/api/layouts')).json()).layouts as Array<{ id: string; isDefault: boolean }>;
+  const home = all.find((l) => l.isDefault);
+  if (home) expect((await page.request.patch(`/api/layouts/${home.id}`, { data: { orientation } })).ok()).toBe(true);
+  await page.goto('/');
+  const frame = await openEditor(page, 'clock');
+  // The canvas is the screen: its size and shape for this orientation, the
+  // portrait one near the size this measured at before (#1283).
+  const { width, height } = CANVAS[orientation];
+  await page.locator('[data-canvas-size]').selectOption(`${width}x${height}`);
+  await frame.locator('[data-editor-widget="clock"]').waitFor({ timeout: 90_000 });
+  // The seeded dashboard shows the screensaver over photos, so the idle
+  // screen (Idle over the canvas, #1348) arranges its layout, whichever
+  // panel is open.
+  await canvasShows(page, 'idle', 'day');
   await openSheet(page, 'look');
-  const shape = page.getByRole('radio', { name: orientation === 'landscape' ? 'Landscape' : 'Portrait' });
-  await shape.click();
-  await expect(shape).toHaveAttribute('aria-checked', 'true');
-  await closeSheet(page);
-  await page.locator('[data-editor-widget="clock"]').waitFor();
+  await expect(page.locator('[data-canvas-pick="idle"]')).toHaveAttribute('aria-pressed', 'true');
+  await frame.locator('[data-editor-widget="clock"]').waitFor();
   await page.waitForTimeout(800);
+  return frame;
 }
 
 for (const [orientation, viewport] of [
@@ -117,13 +231,14 @@ for (const [orientation, viewport] of [
     // The first test in the CI step waits for the dev server to compile the
     // dashboard and the editor's chunks from cold, which alone ran past the
     // 30 s default. A warm run takes about 7 s.
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
 
     test('a widget renders where and as big as it was sized in the editor', async ({ page }) => {
-      await openScreensaverEditor(page, orientation);
+      // All three are measured in the canvas's frame, which is the screen (#1283).
+      const canvas = await openScreensaverEditor(page, orientation);
 
-      const edited = await boxes(page, '[data-editor-widget]');
-      const frame = await page.evaluate(() => {
+      const edited = await boxes(canvas, '[data-editor-widget]');
+      const frame = await canvas.locator('body').evaluate(() => {
         const label = [...document.querySelectorAll('span')].find((s) => s.textContent === 'Screen');
         const b = label?.parentElement?.getBoundingClientRect();
         return b ? { x: b.x, y: b.y, w: b.width, h: b.height } : null;
@@ -131,13 +246,20 @@ for (const [orientation, viewport] of [
       expect(frame, 'the editor draws a Screen frame').not.toBeNull();
 
       // Preview claims to show the screen as the screensaver will draw it.
-      // Check it at a screen size, from the editing bar's Look sheet (#1151).
-      await openSheet(page, 'look');
-      await page.getByRole('button', { name: 'See it at a screen size' }).click();
+      // Its shortcut, Control+Shift+M, is heard where the editor runs: the
+      // frame. Once to see it at the screen's size, and again to leave.
+      const preview = () => canvas.locator('body').evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true })));
+      await preview();
       await page.waitForTimeout(800);
-      const previewed = await boxes(page, '.widget-cell[data-widget]');
-      await page.keyboard.press('Control+Shift+M');
+      const previewed = await boxes(canvas, '.widget-cell[data-widget]');
+      await preview();
 
+      // The screen never goes idle while its editor is open (#1342), so the
+      // live screensaver is measured on the wall, out of the editor, at the
+      // canvas's own size: the frame and this page are then the same screen.
+      await page.setViewportSize(CANVAS[orientation]);
+      await page.goto('/');
+      await page.locator('.widget-cell[data-widget]').first().waitFor({ timeout: 60_000 });
       await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
       const liveCell = page.locator('.fixed.inset-0 .widget-cell[data-widget="clock"]');
       await liveCell.waitFor();
@@ -171,6 +293,17 @@ for (const [orientation, viewport] of [
           expect(Math.abs(p[k] - l[k]), `${i} ${k}: Preview ${p[k]} vs live ${l[k]}`).toBeLessThanOrEqual(1);
         }
       }
+    });
+
+    // #1338: the preview forced light outlines whatever the screen said, so
+    // with Widget outlines off it showed a frame the wall never draws.
+    test('with Widget outlines off the preview draws no widget outlines, as the wall does', async ({ page }) => {
+      const canvas = await openScreensaverEditor(page, orientation, 'off');
+      const borderColors = () => canvas.locator('body').evaluate(() =>
+        [...document.querySelectorAll('[data-ss-preview-widget] [class*="bg-card"].border-border')]
+          .map((e) => getComputedStyle(e).borderTopColor));
+      await expect.poll(async () => (await borderColors()).length, 'a widget card is in the preview').toBeGreaterThan(0);
+      for (const c of await borderColors()) expect(c).toBe('rgba(0, 0, 0, 0)');
     });
   });
 }
@@ -207,16 +340,13 @@ test.describe('screensaver night sky', () => {
   test.setTimeout(90_000);
 
   /**
-   * The background is stored with the dashboard (#782), so the page is handed
-   * one dashboard with it set. Nothing is written to the database.
+   * The background is the screen's own day (#1345), seeded in the browser;
+   * the page is handed one dashboard. Nothing is written to the database.
    */
   async function openDashboard(page: Page, background: IdleBackground, at: string, weather: Record<string, unknown> = {}) {
     await page.clock.setFixedTime(new Date(at));
-    await page.route('**/api/weather*', async (route) => {
-      const response = await route.fetch();
-      if (!response.ok()) return route.fulfill({ response });
-      return route.fulfill({ response, json: { ...(await response.json()), lat: 45, lon: -100, ...weather } });
-    });
+    await weatherAt(page, { lat: 45, lon: -100, ...weather });
+    await screenIdles(page, background);
     await page.route('**/api/layouts', (route) => route.request().method() === 'GET'
       ? route.fulfill({ json: { layouts: [idleLayout(background)] } })
       : route.fallback());
@@ -227,7 +357,7 @@ test.describe('screensaver night sky', () => {
     });
     await page.goto('/');
     await page.locator('.widget-cell[data-widget="clock"]').waitFor({ timeout: 60000 });
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
   }
 
@@ -266,6 +396,54 @@ test.describe('screensaver night sky', () => {
     const warm = await night.locator('.fixed.inset-0.z-9999 [data-clock-time]').first().evaluate((el) => getComputedStyle(el).color);
     expect(warm).toBe('rgb(255, 226, 190)');
     await night.close();
+  });
+
+  // A widget's list on the resting screen scrolls with no scrollbar drawn: over
+  // a photo the thin thumb read as a stray line that came and went.
+  test('a list on the resting screen draws no scrollbar', async ({ page }) => {
+    await openScreensaver(page, 'photos', NOON);
+    const gutter = await page.locator('[data-screensaver]').first().evaluate((root) => {
+      const list = document.createElement('div');
+      list.style.cssText = 'overflow:auto;height:60px;width:200px';
+      const tall = document.createElement('div');
+      tall.style.height = '600px';
+      list.append(tall);
+      root.append(list);
+      // Overlay scrollbars take no width, so the style is what tells.
+      const style = getComputedStyle(list).scrollbarWidth;
+      list.remove();
+      return style;
+    });
+    expect(gutter, 'no scrollbar drawn on the resting screen').toBe('none');
+  });
+
+  // The photo frame clears every backing in its widgets to sit on the photo;
+  // the calendar's name chips keep their colours, so each calendar reads as its own.
+  test('the calendar name chips keep their colours on the photo frame', async ({ page }) => {
+    await page.route('**/api/calendar-groups', (route) => route.fulfill({ json: { groups: [
+      { id: 'g-robin', name: 'Robin', color: '#e11d48', type: 'user' },
+      { id: 'g-family', name: 'Family', color: '#2563eb', type: 'family' },
+    ] } }));
+    await page.clock.setFixedTime(new Date(NOON));
+    await weatherAt(page, { lat: 45, lon: -100 });
+    await screenIdles(page, BACKGROUNDS.photos);
+    await page.route('**/api/layouts', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: { layouts: [{
+        ...idleLayout(BACKGROUNDS.photos),
+        screensaverWidgets: [{ i: 'calendar', x: 0, y: 0, w: 24, h: 24, visible: true }],
+      }] } })
+      : route.fallback());
+    await page.addInitScript(() => localStorage.setItem('prism-perf-mode', 'false'));
+    await page.goto('/');
+    await page.locator('.widget-cell[data-widget="clock"]').waitFor({ timeout: 60000 });
+    await waitForQuiet(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
+
+    const chip = page.locator('[data-screensaver] [data-calendar-chip="g-robin"]');
+    await expect(chip).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => chip.evaluate((el) => getComputedStyle(el).backgroundColor), { message: 'Robin keeps red' }).toBe('rgb(225, 29, 72)');
+    const family = page.locator('[data-screensaver] [data-calendar-chip="g-family"]');
+    expect(await family.evaluate((el) => getComputedStyle(el).backgroundColor), 'Family keeps blue').toBe('rgb(37, 99, 235)');
   });
 
   test('Night sky fills the screen instead of the photos', async ({ page }) => {
@@ -431,7 +609,7 @@ test.describe('screensaver night sky', () => {
 
     await page.clock.setFixedTime(new Date('2026-12-26T07:00:00Z'));
     await page.reload();
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.locator('[data-testid="night-sky"]').waitFor();
     await page.waitForTimeout(1500);
@@ -507,10 +685,36 @@ test.describe('screensaver night sky', () => {
 
     await page.clock.setFixedTime(new Date(NIGHT));
     await page.reload();
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.locator('[data-testid="night-sky"]').waitFor();
     expect((await sky(page))!.alpha).toBe(255);
+  });
+
+  // #1345: how a screen idles is the screen's own, so a switch to another
+  // dashboard, even one that once kept another night look, idles the same.
+  test('the screen idles by its own day whichever dashboard is up', async ({ page }) => {
+    const hall = {
+      ...idleLayout({ day: 'photos', night: 'photos', switch: { by: 'sun', duskOffset: 0, dawnOffset: 0 } }),
+      id: '00000000-0000-4000-8000-000000001281', name: 'Hall e2e', slug: 'hall-e2e', isDefault: false,
+    };
+    await openDashboard(page, BACKGROUNDS.dayNight, NIGHT);
+    // Both dashboards from here on (the route added last answers first).
+    await page.route('**/api/layouts', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: { layouts: [idleLayout(BACKGROUNDS.dayNight), hall] } })
+      : route.fallback());
+    const restOn = async (slug: string) => {
+      await page.goto(`/d/${slug}`);
+      await page.locator('.widget-cell[data-widget="clock"]').waitFor({ timeout: 60000 });
+      await waitForQuiet(page);
+      await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
+      await page.locator('.fixed.inset-0.z-9999').waitFor();
+      await page.waitForTimeout(1500);
+      return sky(page);
+    };
+    expect((await restOn('hall-e2e'))?.alpha, 'Hall: the screen\'s night sky').toBe(255);
+    expect((await restOn('idle-e2e'))?.alpha, 'Idle: the night sky').toBe(255);
+    expect((await restOn('hall-e2e'))?.alpha, 'Hall again: the night sky').toBe(255);
   });
 
   test('a dashboard by day and the sky after dark: calm at noon, the sky at midnight', async ({ page }) => {
@@ -537,7 +741,10 @@ test.describe('screensaver night sky', () => {
 test.describe('calm mode idle screen', () => {
   test.skip(!HAS_TEST_DB, 'needs the seeded test database to log in and create a dashboard');
   test.use({ viewport: { width: 1280, height: 720 } });
-  test.setTimeout(90_000);
+  // The editor loads the dashboard twice (the page and its frame), slow on a cold CI server.
+  test.setTimeout(180_000);
+  // The screen idles as its dashboard (#1345).
+  test.beforeEach(async ({ page }) => { await screenIdles(page, { source: 'dashboard' }); });
 
   // Clock and Tasks rely on the default ticks; Shopping and Weather override them.
   // The clock is glass, which goes clear on the idle screen.
@@ -578,6 +785,34 @@ test.describe('calm mode idle screen', () => {
       return { alpha, blur: cs.backdropFilter, shadow: cs.textShadow };
     });
   }
+
+  // Glass widgets on the idle screen drop their backings to sit on the photo;
+  // the calendar's name chips keep their colours, so each calendar reads as its own.
+  test('the calendar name chips keep their colours when the screen idles', async ({ page }) => {
+    await page.route('**/api/calendar-groups', (route) => route.fulfill({ json: { groups: [
+      { id: 'g-robin', name: 'Robin', color: '#e11d48', type: 'user' },
+      { id: 'g-family', name: 'Family', color: '#2563eb', type: 'family' },
+    ] } }));
+    const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+    expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    const created = await page.request.post('/api/layouts', {
+      data: { name: `Chips e2e ${Date.now()}`, widgets: [{ i: 'calendar', x: 0, y: 0, w: 24, h: 24, backgroundColor: 'glass', showWhenIdle: true }] },
+    });
+    expect(created.status()).toBe(201);
+    const layout = await created.json();
+    try {
+      await page.goto(`/d/${layout.slug}`);
+      const chip = page.locator('[data-calendar-chip="g-robin"]');
+      await expect(chip).toBeVisible({ timeout: 60000 });
+      await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
+      await expect.poll(() => chip.evaluate((el) => el.closest('.widget-cell')?.classList.contains('idle-clear')), { message: 'the calendar goes clear on the idle screen' }).toBe(true);
+      expect(await chip.evaluate((el) => getComputedStyle(el).backgroundColor), 'Robin keeps red').toBe('rgb(225, 29, 72)');
+      const family = page.locator('[data-calendar-chip="g-family"]');
+      expect(await family.evaluate((el) => getComputedStyle(el).backgroundColor), 'Family keeps blue').toBe('rgb(37, 99, 235)');
+    } finally {
+      await page.request.delete(`/api/layouts/${layout.id}`);
+    }
+  });
 
   test('going idle fades the unticked widgets in place, and waking brings them back', async ({ page }) => {
     const login = await page.request.post('/api/auth/login', {
@@ -668,12 +903,17 @@ test.describe('calm mode idle screen', () => {
     expect(created.status()).toBe(201);
     const layout = await created.json();
     try {
-      // Chosen the way a person would, in Settings, past its PIN gate.
-      await verifySettingsPinViaAPI(page, (await getFirstParent(page)).name, PIN);
-      await page.goto('/settings?section=display');
-      // Performance is folded under This screen (#1017); open it first.
-      await page.locator('[data-fold="performance"] summary').click();
-      await page.getByRole('radio', { name: /^Minimal/ }).check();
+      // Chosen the way a person would: in the editor's Screen > Advanced (#1159, #1349).
+      await page.goto(`/d/${layout.slug}`);
+      await openEditor(page);
+      await openSheet(page, 'screen');
+      await page.getByRole('button', { name: /^Advanced: orientation/ }).click();
+      await page.locator('[data-screen-options]').getByLabel('Performance').selectOption({ label: 'Minimal' });
+      // Held until Done, like everything in the editor (#1341); Done keeps it
+      // in this browser and goes back to the dashboard.
+      await expect(page.locator('html')).not.toHaveClass(/perf-minimal/);
+      await done(page).click();
+      await backOn(page, layout.slug);
       await expect(page.locator('html')).toHaveClass(/perf-minimal/);
 
       await page.goto(`/d/${layout.slug}`);
@@ -685,6 +925,45 @@ test.describe('calm mode idle screen', () => {
       await page.waitForTimeout(350);
       const idle = await cells(page);
       for (const i of FADED) expect(idle[i]!.opacity, `${i} is already gone`).toBe(0);
+    } finally {
+      await page.request.delete(`/api/layouts/${layout.id}`);
+    }
+  });
+
+  test('Done with nothing changed leaves the dashboard as it was, and it still rests the same', async ({ page }) => {
+    const login = await page.request.post('/api/auth/login', {
+      data: { userId: getSeededParentId(), pin: PIN },
+    });
+    expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    const created = await page.request.post('/api/layouts', {
+      data: { name: `Calm done e2e ${Date.now()}`, widgets: WIDGETS },
+    });
+    expect(created.status()).toBe(201);
+    const layout = await created.json();
+    expect(layout.screensaverWidgets, 'premise: no screensaver layout of its own').toBeNull();
+    await page.addInitScript(() => localStorage.setItem('prism-screensaver-drift', 'off'));
+    try {
+      await page.goto(`/d/${layout.slug}`);
+      await openEditor(page);
+      const save = page.waitForResponse((r) => r.url().endsWith(`/api/layouts/${layout.id}`) && r.request().method() === 'PATCH');
+      await done(page).click();
+      expect((await save).ok()).toBe(true);
+      await backOn(page, layout.slug);
+      await expect(page.locator('[data-canvas-toggles]')).toHaveCount(0);
+
+      const saved = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
+      expect(saved.screensaverWidgets, 'Done saved no screensaver layout of its own').toBeNull();
+      expect(saved.idleBackground).toEqual(layout.idleBackground);
+      expect(saved.widgets).toEqual(layout.widgets);
+
+      await page.reload();
+      await page.locator('.widget-cell[data-widget="weather"]').waitFor({ timeout: 60000 });
+      await page.waitForTimeout(800);
+      await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
+      await page.waitForTimeout(1500);
+      const idle = await cells(page);
+      expect(idle.weather!.opacity, 'weather still fades').toBe(0);
+      expect(idle.shopping!.opacity, 'shopping still stays').toBe(1);
     } finally {
       await page.request.delete(`/api/layouts/${layout.id}`);
     }
@@ -705,15 +984,18 @@ test.describe('calm mode idle screen', () => {
     await page.addInitScript(() => localStorage.setItem('prism-screensaver-drift', 'off'));
     try {
       await page.goto(`/d/${layout.slug}`);
-      await openEditor(page);
-      const toggle = (i: string) => page.locator(`[data-editor-widget="${i}"] [data-idle-toggle]`);
-      const resting = page.locator('[data-editor-resting]');
+      const frame = await openEditor(page);
+      const toggle = (i: string) => frame.locator(`[data-editor-widget="${i}"] [data-idle-toggle]`);
+      // In use or idle, on the canvas's toggles (#1348).
+      const see = (state: 'active' | 'resting') => canvasShows(page, state === 'active' ? 'in-use' : 'idle', 'day');
       const dot = (id: string) => page.locator(`[data-editor-open="${id}"] [aria-label="unsaved changes"]`);
-      // In use, the dashboard is arranged; what stays while resting is Through the day's.
-      await expect(resting).toHaveCount(0);
-      await expect(page.locator('[data-idle-toggle]')).toHaveCount(0);
-      await openSheet(page, 'day');
-      await closeSheet(page);
+      // In use, the dashboard is arranged; what stays when idle is set on the idle canvas.
+      await expect(page.locator('[data-canvas-pick="in-use"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(frame.locator('[data-idle-toggle]')).toHaveCount(0);
+      await openSheet(page, 'screen');
+      // Opening Screen leaves the canvas in use; Idle shows it idle.
+      await expect(frame.locator('[data-idle-toggle]')).toHaveCount(0);
+      await see('resting');
       await expect(toggle('clock')).toHaveAttribute('aria-pressed', 'true');
       await expect(toggle('clock')).toContainText('Stays');
       await expect(toggle('tasks')).toHaveAttribute('aria-pressed', 'false');
@@ -724,30 +1006,31 @@ test.describe('calm mode idle screen', () => {
       await expect(toggle('tasks')).toHaveAttribute('aria-pressed', 'true');
       await expect(toggle('clock')).toHaveAttribute('aria-pressed', 'false');
       // The button changes only this; it does not select the widget to move it.
-      await expect(page.getByText(/^Tap to (resize|deselect)$/)).toHaveCount(0);
-      // Only Through the day is marked as changed.
-      await expect(dot('day')).toBeVisible();
-      await expect(dot('widgets')).toHaveCount(0);
+      await expect(frame.getByText(/^Tap to (resize|deselect)$/)).toHaveCount(0);
+      // Only Widgets is marked as changed: what stays is the dashboard's (#1349).
+      await expect(dot('widgets')).toBeVisible();
+      await expect(dot('screen')).toHaveCount(0);
 
       // Back to in use and to resting again: the unsaved ticks are still there.
-      await resting.getByRole('button', { name: 'Back to in use' }).click();
-      await expect(page.locator('[data-idle-toggle]')).toHaveCount(0);
-      await openSheet(page, 'day');
+      await see('active');
+      await expect(frame.locator('[data-idle-toggle]')).toHaveCount(0);
+      await see('resting');
 
-      // Photos behind it: the canvas becomes the screensaver layout. Then back
-      // to this dashboard, which is what gets saved.
-      const behind = (name: string) => page.getByRole('radiogroup', { name: 'While resting' }).getByRole('radio', { name, exact: true });
-      await behind('Photos').click();
-      await expect(page.locator('[data-idle-toggle]')).toHaveCount(0);
-      await expect(page.locator('[data-editor-widget]').first()).toBeVisible();
-      await behind('This dashboard').click();
-      await closeSheet(page);
+      // A photo frame: the canvas becomes its arrangement. Then back to this
+      // dashboard, which is what gets saved. What shows idle by day is a row
+      // of Screen > When idle (#1349).
+      const behind = (label: string) => page.locator('[data-editor-sheet="screen"]').getByLabel('By day it shows').selectOption({ label });
+      await behind('A photo frame');
+      await expect(frame.locator('[data-idle-toggle]')).toHaveCount(0);
+      await expect(frame.locator('[data-editor-widget]').first()).toBeVisible();
+      await behind('The dashboard, quieter');
       await expect(toggle('tasks')).toHaveAttribute('aria-pressed', 'true');
       // Nothing is stored before Save.
       const before = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
       expect(before.widgets.map((w: { showWhenIdle?: boolean }) => w.showWhenIdle)).toEqual([undefined, undefined]);
 
       await done(page).click();
+      await backOn(page, layout.slug);
       await expect(page.locator('[data-idle-toggle]')).toHaveCount(0);
       const saved = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
       const tick = Object.fromEntries(saved.widgets.map((w: { i: string; showWhenIdle?: boolean }) => [w.i, w.showWhenIdle]));
@@ -767,60 +1050,210 @@ test.describe('calm mode idle screen', () => {
 });
 
 /**
- * Through the day (#1152): resting by day and a night look after dark, night
- * moved by offsets behind More, tonight's times shown, saved with Done;
- * offsets that cross near midsummer far north are refused.
+ * The screen's day on its Screen tab (#1349): what it shows idle by day and
+ * at night, each shown on the canvas as it is picked, when night is under
+ * Advanced with tonight's times and the offsets, saved to the screen on Done;
+ * the strip shades night; offsets that cross near midsummer far north are
+ * refused.
  */
 test.describe('idle background picker', () => {
   test.skip(!HAS_TEST_DB, 'needs the seeded test database to log in and create a dashboard');
   test.use({ viewport: { width: 1600, height: 900 } });
-  test.setTimeout(90_000);
+  // The editor loads the dashboard twice (the page and its frame), slow on a cold CI server.
+  test.setTimeout(180_000);
 
-  async function editIdle(page: Page, place: { lat: number; lon: number }) {
+  /**
+   * A dashboard with the clock and tasks, open in the editor on Screen: its
+   * own canvas, or with `asScreen` this browser's screen's editor.
+   */
+  async function editIdle(page: Page, place: { lat: number; lon: number }, idleBackground: IdleBackground = { source: 'dashboard' }, asScreen = false, nightLevel: 0 | 25 | 50 | 75 = 0) {
     const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
     expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    // The idle look is the screen's (#1345), not the dashboard's.
+    await screenIdles(page, idleBackground, nightLevel);
     const created = await page.request.post('/api/layouts', {
       data: { name: `Behind it e2e ${Date.now()}`, widgets: [{ i: 'clock', x: 0, y: 0, w: 16, h: 12 }, { i: 'tasks', x: 16, y: 0, w: 16, h: 12 }] },
     });
     expect(created.status()).toBe(201);
     const layout = await created.json();
-    await page.route('**/api/weather*', async (route) => {
-      const response = await route.fetch();
-      if (!response.ok()) return route.fulfill({ response });
-      return route.fulfill({ response, json: { ...(await response.json()), ...place } });
-    });
-    await page.goto(`/d/${layout.slug}`);
-    await openEditor(page);
-    await openSheet(page, 'day');
-    return layout as { id: string };
+    await weatherAt(page, place);
+    let frame: FrameLocator;
+    let removeScreen = async (): Promise<unknown> => undefined;
+    if (asScreen) ({ frame, removeScreen } = await editAsScreen(page, layout.id));
+    else {
+      await page.goto(`/d/${layout.slug}`);
+      frame = await openEditor(page);
+    }
+    await openSheet(page, 'screen');
+    return { id: layout.id as string, frame, removeScreen };
   }
 
-  test('resting and night each show on the canvas, an edge moves, and Done saves', async ({ page }) => {
+  test('idle by day and at night each show on the canvas, an edge moves, and Done saves it to the screen', async ({ page }) => {
     const layout = await editIdle(page, { lat: 45, lon: -100 });
+    const { frame } = layout;
     try {
-      const sheet = page.locator('[data-editor-sheet="day"]');
-      // Resting is this dashboard: Stays / Fades. A night sky after dark has its own layout.
-      await sheet.locator('[data-day-state="resting"]').click();
-      await expect(page.locator('[data-idle-toggle]').first()).toBeVisible();
-      await sheet.locator('[data-night-look="sky"]').click();
-      await expect(sheet.locator('[data-day-state="night"]')).toHaveAttribute('aria-checked', 'true');
-      await expect(page.locator('[data-idle-toggle]')).toHaveCount(0);
-      await sheet.locator('[data-day-state="resting"]').click();
-      await expect(page.locator('[data-idle-toggle]').first()).toBeVisible();
+      const sheet = page.locator('[data-editor-sheet="screen"]');
+      // Idle by day is the dashboard, quieter: Stays / Fades.
+      await canvasShows(page, 'idle', 'day');
+      await expect(frame.locator('[data-idle-toggle]').first()).toBeVisible();
+      await expect(sheet.locator('[data-idle-head="night"]')).toHaveText('At night (dusk to dawn)');
+      await expect(sheet.getByLabel('At night it shows')).toHaveValue('same');
+      // Picking a night look shows it: idle at night on the canvas's toggles.
+      await sheet.getByLabel('At night it shows').selectOption({ label: 'The night sky' });
+      await expect(page.locator('[data-canvas-above] [data-canvas-pick="night"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(frame.locator('[data-idle-toggle]')).toHaveCount(0);
+      await canvasShows(page, 'day');
+      await expect(frame.locator('[data-idle-toggle]').first()).toBeVisible();
+      await canvasShows(page, 'in-use');
+      // The strip shades the night by the screen's rule.
+      await expect(sheet.locator('[data-strip-night]').first()).toBeVisible();
+      await expect(sheet.locator('[data-strip-caption]')).toHaveText('Today. Shaded: night (dusk to dawn). Line: now.');
 
+      // Under Advanced: tonight's times, and the end of night an hour before dawn.
+      await expect(sheet.getByLabel('Night is')).toHaveCount(0);
+      await sheet.getByRole('button', { name: /^Advanced: when night is/ }).click();
       await expect(sheet.locator('[data-night-start]')).toContainText(/\d/);
       await expect(sheet.locator('[data-night-end]')).toContainText(/\d/);
-      await sheet.getByRole('button', { name: 'More' }).click();
       await page.getByLabel('Ends: unit').selectOption('hr');
       await page.getByLabel('Ends: amount').fill('1');
       await expect(page.locator('[data-idle-crossed]')).toHaveCount(0);
+      // Nothing is kept before Done.
+      expect(await storedDay(page)).toMatchObject({ day: 'dashboard', night: 'dashboard' });
 
       await done(page).click();
       await expect(page.locator('[data-editor-bar]')).toHaveCount(0);
-      const saved = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
-      expect(saved.idleBackground).toEqual({
-        day: 'dashboard', night: 'sky', switch: { by: 'sun', duskOffset: 30, dawnOffset: -60 },
+      // Done saves it to the screen's day (#1345), how dark kept, and leaves
+      // the dashboard's own old look alone.
+      expect(await storedDay(page)).toEqual({
+        day: 'dashboard', night: 'sky', switch: { by: 'sun', duskOffset: 30, dawnOffset: -60 }, nightLevel: 0,
       });
+      const saved = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
+      expect(saved.idleBackground).toEqual({ source: 'dashboard' });
+    } finally {
+      await page.request.delete(`/api/layouts/${layout.id}`);
+    }
+  });
+
+  // #1349: the Screen tab in its order, the sentence first, the When idle
+  // rows lined up in their columns, all inside the panel.
+  test('the sentence and the strip first, then the rows, the idle columns lined up, all inside the panel', async ({ page }) => {
+    const layout = await editIdle(page, { lat: 45, lon: -100 }, { day: 'photos', night: 'sky', switch: { by: 'clock', from: '21:00', to: '06:30' } }, true);
+    try {
+      const sheet = page.locator('[data-editor-sheet="screen"]');
+      // No See it (#1348): the canvas's toggles above it say what it draws.
+      await expect(sheet.locator('[data-see-it], [data-see="resting"], [data-day-back], [data-day-slider]')).toHaveCount(0);
+      await expect(page.locator('[data-canvas-above] [data-canvas-toggles]')).toBeVisible();
+      await expect(sheet.locator('[data-screen-sentence]')).toContainText('Idle for 2 minutes, it becomes a photo frame. At night it becomes the night sky.');
+      await expect(sheet.getByLabel('At night it shows').locator('option', { hasText: 'A photo frame' })).toHaveCount(0);
+      await expect(sheet.getByLabel('At night it shows').locator('option', { hasText: 'The dashboard, quieter' })).toHaveCount(1);
+      await expect(sheet.getByRole('button', { name: 'Arrange the photo frame' })).toBeVisible();
+      await sheet.getByRole('button', { name: /^Advanced: when night is/ }).click();
+      for (const label of ['Idle after', 'By day it shows', 'At night it shows', 'Darker at night', 'Night is', 'Night starts', 'Night ends', 'Transition effect']) {
+        await expect(sheet.getByLabel(label, { exact: true }), label).toBeVisible();
+      }
+      const g = await sheet.evaluate((root) => {
+        const box = (sel: string) => root.querySelector(sel)!.getBoundingClientRect().toJSON() as DOMRect;
+        return {
+          overflow: root.scrollWidth - root.clientWidth,
+          sentence: box('[data-screen-sentence]'),
+          strip: box('[data-day-strip]'),
+          shows: box('[data-screen-plan]'),
+          idle: box('[data-screen-own]'),
+          day: box('[data-idle-day]'),
+          night: box('[data-idle-night]'),
+          darker: box('[data-idle-darker]'),
+          headDay: box('[data-idle-head="day"]'),
+          headNight: box('[data-idle-head="night"]'),
+        };
+      });
+      expect(g.overflow, 'nothing runs past the panel').toBeLessThanOrEqual(0);
+      // The sentence, the strip, Shows, When idle, top to bottom.
+      expect(g.sentence.bottom).toBeLessThanOrEqual(g.strip.top);
+      expect(g.strip.bottom).toBeLessThanOrEqual(g.shows.top);
+      expect(g.shows.bottom).toBeLessThanOrEqual(g.idle.top);
+      // By day and At night are two columns: each heading over its own controls.
+      expect(Math.abs(g.day.left - g.headDay.left)).toBeLessThanOrEqual(1);
+      expect(Math.abs(g.night.left - g.headNight.left)).toBeLessThanOrEqual(1);
+      expect(Math.abs(g.darker.left - g.night.left)).toBeLessThanOrEqual(1);
+      expect(g.night.left).toBeGreaterThanOrEqual(g.day.right);
+    } finally {
+      await layout.removeScreen();
+      await page.request.delete(`/api/layouts/${layout.id}`);
+    }
+  });
+
+  // #1348: the canvas draws what the wall draws, in each of the four states
+  // its toggles pick: the photo or the sky, the fading, and the darkness over
+  // every look, measured on the frame.
+  test('In use | Idle and Day | Night draw the wall\'s scene: the photo or sky, the fading and the darkness over every look', async ({ page }) => {
+    const layout = await editIdle(page, { lat: 45, lon: -100 },
+      { day: 'dashboard', night: 'photos', switch: { by: 'clock', from: '21:00', to: '06:30' } }, false, 50);
+    const { frame } = layout;
+    try {
+      const caption = page.locator('[data-canvas-below] [data-canvas-caption]');
+      const size = await frame.locator('body').evaluate(() => `${window.innerWidth} x ${window.innerHeight}`);
+      /** What the frame draws: the darkness over it, the backdrop, and each widget's opacity. */
+      const drawn = () => frame.locator('body').evaluate(() => {
+        const dark = document.querySelector<HTMLElement>('[data-preview-night]');
+        const backdrop = document.querySelector<HTMLElement>('[data-canvas-backdrop]');
+        const opacity = (id: string) => {
+          const el = document.querySelector<HTMLElement>(`[data-editor-widget="${id}"] [data-editor-content]`);
+          return el ? Number(getComputedStyle(el).opacity) : null;
+        };
+        return {
+          dark: dark ? { kind: dark.dataset.previewNight, opacity: Number(getComputedStyle(dark).opacity), bg: getComputedStyle(dark).backgroundColor, position: getComputedStyle(dark).position } : null,
+          backdrop: backdrop ? { look: backdrop.dataset.canvasBackdrop, bg: getComputedStyle(backdrop).backgroundColor, sky: !!backdrop.querySelector('canvas'), w: backdrop.getBoundingClientRect().width, h: backdrop.getBoundingClientRect().height } : null,
+          clock: opacity('clock'),
+          tasks: opacity('tasks'),
+          photoFrame: document.querySelectorAll('[data-canvas-photo-frame] [data-editor-widget]').length,
+        };
+      });
+
+      // The toggles are always there, whichever panel is open, and start in use.
+      await expect(page.locator('[data-canvas-pick="in-use"]')).toHaveAttribute('aria-pressed', 'true');
+
+      // In use by day: the dashboard, all there, nothing over it.
+      await canvasShows(page, 'in-use', 'day');
+      await expect.poll(drawn).toMatchObject({ dark: null, backdrop: null, clock: 1, tasks: 1 });
+      await expect(caption).toHaveText(new RegExp(`^Behind it e2e \\d+, in use, by day: the dashboard as someone using it sees it\\. ${size}\\.$`));
+
+      // In use there is no Day | Night: the wall dims only while idle, so
+      // night would draw the same (#1528).
+      await expect(page.locator('[data-canvas-above] [data-canvas-toggle="time"]')).toHaveCount(0);
+
+      // Idle by day: the dashboard, quieter: the clock stays, tasks fade.
+      await canvasShows(page, 'idle', 'day');
+      await expect.poll(drawn).toMatchObject({ dark: null, backdrop: null, clock: 1, tasks: 0.12 });
+      await expect(caption).toHaveText(new RegExp(`, idle, by day: the dashboard, quieter\\. ${size}\\.$`));
+
+      // Idle at night: the photo frame over the photo, half darker, at the screen's size.
+      await canvasShows(page, 'night');
+      await expect.poll(drawn).toMatchObject({
+        dark: { kind: 'dim', opacity: 0.5, bg: 'rgb(0, 0, 0)', position: 'fixed' },
+        backdrop: { look: 'photos', bg: 'rgb(0, 0, 0)' },
+      });
+      const night = await drawn();
+      expect(night.photoFrame, 'the photo frame\'s arrangement is on the canvas').toBeGreaterThan(0);
+      expect(night.backdrop!.w).toBe(Number(size.split(' x ')[0]));
+      expect(night.backdrop!.h).toBe(Number(size.split(' x ')[1]));
+      await expect(caption).toHaveText(new RegExp(`, idle, at night: a photo frame, 50% darker\\. ${size}\\.$`));
+
+      // The night sky at night: the sky drawn, and darker too, as every look is on the wall.
+      const sheet = page.locator('[data-editor-sheet="screen"]');
+      await sheet.getByLabel('At night it shows').selectOption({ label: 'The night sky' });
+      await expect.poll(drawn).toMatchObject({ dark: { kind: 'dim', opacity: 0.5 }, backdrop: { look: 'sky', sky: true } });
+      await expect(caption).toHaveText(/, idle, at night: the night sky, 50% darker\./);
+
+      // The dashboard at night, dimmed; and Screen off, black.
+      await sheet.getByLabel('At night it shows').selectOption({ label: 'Same as by day' });
+      await expect.poll(drawn).toMatchObject({ dark: { kind: 'dim', opacity: 0.5 }, backdrop: null, clock: 1, tasks: 0.12 });
+      await sheet.getByLabel('At night it shows').selectOption({ label: 'Screen off' });
+      await expect.poll(drawn).toMatchObject({ dark: { kind: 'off', opacity: 1 } });
+      await expect(caption).toHaveText(/, idle, at night: screen off\./);
+
+      // Back in use, by day: nothing over it again.
+      await canvasShows(page, 'in-use', 'day');
+      await expect.poll(drawn).toMatchObject({ dark: null, backdrop: null, tasks: 1 });
     } finally {
       await page.request.delete(`/api/layouts/${layout.id}`);
     }
@@ -829,15 +1262,14 @@ test.describe('idle background picker', () => {
   test('offsets that cross near midsummer far north are refused', async ({ page }) => {
     const layout = await editIdle(page, { lat: 64, lon: -150 });
     try {
-      await page.locator('[data-editor-sheet="day"]').getByRole('button', { name: 'More' }).click();
+      await page.locator('[data-editor-sheet="screen"]').getByRole('button', { name: /^Advanced: when night is/ }).click();
       await page.getByLabel('Starts: unit').selectOption('hr');
       await page.getByLabel('Starts: amount').fill('6');
       await page.getByLabel('Ends: unit').selectOption('hr');
       await page.getByLabel('Ends: amount').fill('6');
       await expect(page.locator('[data-idle-crossed]')).toContainText('night would end before it starts');
       await expect(done(page)).toBeDisabled();
-      const stored = await (await page.request.get(`/api/layouts/${layout.id}`)).json();
-      expect(stored.idleBackground).toEqual({ source: 'dashboard' });
+      expect(await storedDay(page)).toMatchObject({ day: 'dashboard', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 } });
     } finally {
       await page.request.delete(`/api/layouts/${layout.id}`);
     }
@@ -846,14 +1278,15 @@ test.describe('idle background picker', () => {
 
 /**
  * Dim when idle (#691): at night the idle screen darkens behind a black layer
- * that never takes a tap, and a touch lifts it. Night is the dashboard's own
- * rule (#1152), read on the screen's own clock, so the browser is put in a
- * zone west of UTC.
+ * that never takes a tap, and a touch lifts it. Night and how dark are the
+ * screen's own (#1345), read on the screen's own clock, so the browser is put
+ * in a zone west of UTC.
  */
 test.describe('dim when idle', () => {
   test.skip(!HAS_TEST_DB, 'needs the seeded test database to create a dashboard');
   test.use({ viewport: { width: 1280, height: 720 }, timezoneId: 'America/Chicago' });
-  test.setTimeout(90_000);
+  // The editor loads the dashboard twice (the page and its frame), slow on a cold CI server.
+  test.setTimeout(180_000);
 
   async function dim(page: Page) {
     return page.evaluate(() => {
@@ -864,61 +1297,69 @@ test.describe('dim when idle', () => {
     });
   }
 
-  /** A dashboard whose night runs 11 pm to 7 am, removed after the test. */
-  async function withNightDashboard(page: Page, run: (slug: string) => Promise<void>) {
+  /** A screen whose night runs 11 pm to 7 am, on a dashboard removed after the test. */
+  async function withNightDashboard(page: Page, run: (slug: string, id: string) => Promise<void>, nightLevel: 0 | 50 = 0) {
     await verifySettingsPinViaAPI(page, (await getFirstParent(page)).name, PIN);
+    await screenIdles(page, { day: 'photos', night: 'photos', switch: { by: 'clock', from: '23:00', to: '07:00' } }, nightLevel);
     const created = await page.request.post('/api/layouts', {
       data: {
         name: `Dim e2e ${Date.now()}`,
         widgets: [{ i: 'clock', x: 0, y: 0, w: 16, h: 12 }],
-        idleBackground: { day: 'photos', night: 'photos', switch: { by: 'clock', from: '23:00', to: '07:00' } },
       },
     });
     expect(created.status()).toBe(201);
     const layout = await created.json();
     try {
-      await run(layout.slug);
+      await run(layout.slug, layout.id);
     } finally {
       await page.request.delete(`/api/layouts/${layout.id}`);
     }
   }
 
-  test('darkens the idle screen at night by the dashboard\'s rule, and a touch lifts it', async ({ page }) => {
+  test('darkens the idle screen at night by the screen\'s rule, and a touch lifts it', async ({ page }) => {
     // 11:30 pm in Chicago, 04:30 UTC: inside 11 pm to 7 am only on the screen's clock.
     await page.clock.setFixedTime(new Date('2026-10-28T04:30:00Z'));
-    await withNightDashboard(page, async (slug) => {
-      await page.goto('/settings?section=display');
-      const level = page.getByLabel('Dim at night');
-      await level.waitFor({ timeout: 60000 });
-      await level.selectOption({ label: '50% darker' });
+    await withNightDashboard(page, async (slug, id) => {
+      // Darker at night is the screen's own, on its editor's Screen tab (#1159, #1326),
+      // so this browser is a screen showing the dashboard (#1283).
+      const { removeScreen } = await editAsScreen(page, id);
+      try {
+        await openSheet(page, 'screen');
+        await page.locator('[data-editor-sheet="screen"]').getByLabel('Darker at night').selectOption({ label: '50%' });
+        await done(page).click();
+        // Done sends the screen its settings and leaves the editor; let it land first.
+        await page.waitForURL((u) => !u.pathname.startsWith('/screens/'), { timeout: 60_000 });
+        await page.waitForLoadState('load');
 
-      await page.goto(`/d/${slug}`);
-      await page.waitForLoadState('networkidle');
-      expect(await dim(page), 'awake, nothing is dimmed').toEqual({ opacity: 0, takesTaps: false });
+        await page.goto(`/d/${slug}`);
+        await waitForQuiet(page);
+        expect(await dim(page), 'awake, nothing is dimmed').toEqual({ opacity: 0, takesTaps: false });
 
-      await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
-      // It eases in over 4 s.
-      await page.waitForTimeout(5000);
-      expect(await dim(page), 'idle at night: half dark, taps pass through').toEqual({ opacity: 0.5, takesTaps: false });
+        await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
+        // It eases in over 4 s.
+        await page.waitForTimeout(5000);
+        expect(await dim(page), 'idle at night: half dark, taps pass through').toEqual({ opacity: 0.5, takesTaps: false });
 
-      // The first touch after the toolbar's forced start is absorbed; the second wakes.
-      for (let n = 0; n < 2; n++) await page.mouse.click(640, 360);
-      await page.waitForTimeout(1000);
-      expect((await dim(page))!.opacity, 'awake again, full brightness').toBe(0);
+        // The first touch after the toolbar's forced start is absorbed; the second wakes.
+        for (let n = 0; n < 2; n++) await page.mouse.click(640, 360);
+        await page.waitForTimeout(1000);
+        expect((await dim(page))!.opacity, 'awake again, full brightness').toBe(0);
+      } finally {
+        await removeScreen();
+      }
     });
   });
 
   test('leaves the idle screen alone by day', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('prism-screensaver-dim', '0.5'));
     // 6 pm in Chicago, which is 11 pm UTC: night must not be read in UTC.
     await page.clock.setFixedTime(new Date('2026-10-28T23:00:00Z'));
     await withNightDashboard(page, async (slug) => {
       await page.goto(`/d/${slug}`);
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
       await page.waitForTimeout(5000);
       expect((await dim(page))!.opacity).toBe(0);
-    });
+    }, 50);
   });
 });
 
@@ -948,7 +1389,7 @@ test.describe('screensaver widget outlines', () => {
     // and vanished all at once at the burst.
     await page.addInitScript(() => localStorage.setItem('prism-screensaver-outlines', 'on'));
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.locator('.fixed.inset-0.z-9999 .prism-screensaver-flat').first().waitFor();
     await page.waitForTimeout(1000);
@@ -976,14 +1417,14 @@ test.describe('screensaver widget outlines', () => {
       localStorage.setItem('prism-screensaver-motion', 'off');
       localStorage.setItem('prism-screensaver-motion-v2', '1');
       localStorage.setItem('prism-screensaver-drift', 'off');
-      localStorage.setItem('prism-screensaver-layout', JSON.stringify([
-        { i: 'clock', x: 2, y: 2, w: 16, h: 10, visible: true, outlineColor: 'transparent' },
-        { i: 'weather', x: 20, y: 2, w: 16, h: 10, visible: true },
-        { i: 'messages', x: 2, y: 14, w: 16, h: 10, visible: false },
-      ]));
     });
+    await arrangedAs(page, [
+      { i: 'clock', x: 2, y: 2, w: 16, h: 10, visible: true, outlineColor: 'transparent' },
+      { i: 'weather', x: 20, y: 2, w: 16, h: 10, visible: true },
+      { i: 'messages', x: 2, y: 14, w: 16, h: 10, visible: false },
+    ]);
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.locator('.fixed.inset-0.z-9999 .widget-cell[data-widget="clock"]').waitFor();
     await page.waitForTimeout(1000);
@@ -1010,18 +1451,18 @@ test.describe('screensaver widget outlines', () => {
     // Messages is made empty by answering its fetch with nothing.
     await page.route('**/api/messages?*', (route) => route.fulfill({ json: { messages: [] } }));
     const open = async (messages: Record<string, unknown>) => {
-      await page.addInitScript((m) => {
+      await page.addInitScript(() => {
         localStorage.setItem('prism-screensaver-motion', 'off');
         localStorage.setItem('prism-screensaver-motion-v2', '1');
         localStorage.setItem('prism-screensaver-drift', 'off');
-        localStorage.setItem('prism-screensaver-layout', JSON.stringify([
-          { i: 'clock', x: 2, y: 2, w: 16, h: 10, visible: true },
-          { i: 'messages', x: 20, y: 2, w: 16, h: 10, visible: true, ...m },
-          { i: 'weather', x: 2, y: 14, w: 16, h: 10, visible: false },
-        ]));
-      }, messages);
+      });
+      await arrangedAs(page, [
+        { i: 'clock', x: 2, y: 2, w: 16, h: 10, visible: true },
+        { i: 'messages', x: 20, y: 2, w: 16, h: 10, visible: true, ...messages },
+        { i: 'weather', x: 2, y: 14, w: 16, h: 10, visible: false },
+      ]);
       await page.goto('/');
-      await page.waitForLoadState('networkidle');
+      await waitForQuiet(page);
       await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
       await page.locator('.fixed.inset-0.z-9999 .widget-cell[data-widget="messages"]').waitFor();
       await page.waitForTimeout(1500);
@@ -1051,7 +1492,7 @@ test.describe('screensaver widget outlines', () => {
     // keeping whatever phases the page gave them.
     await page.addInitScript(() => localStorage.setItem('prism-perf-mode', 'false'));
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.locator('.fixed.inset-0.z-9999 .widget-cell').first().waitFor();
     await page.waitForTimeout(1500);
@@ -1098,7 +1539,7 @@ test.describe('screensaver widget outlines', () => {
     // A lighter performance level stops animations; pin Full.
     await page.addInitScript(() => localStorage.setItem('prism-perf-mode', 'false'));
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await waitForQuiet(page);
     await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
     await page.locator('.fixed.inset-0.z-9999 .widget-cell').first().waitFor();
 
@@ -1343,12 +1784,14 @@ test.describe('corner clock and weather', () => {
 test.describe('editor keys (#987)', () => {
   test.skip(!HAS_TEST_DB, 'needs the seeded test database to log in and edit');
   test.use({ viewport: { width: 1280, height: 720 } });
-  test.setTimeout(90_000);
+  // The editor loads the dashboard twice (the page and its frame), slow on a cold CI server.
+  test.setTimeout(180_000);
 
   test('Delete removes the selected widget with Undo; arrows move it, and resize it in resize mode', async ({ page }) => {
-    await openScreensaverEditor(page, 'landscape');
-    const clock = page.locator('[data-editor-widget="clock"]');
-    const box = async () => (await boxes(page, '[data-editor-widget]')).clock!;
+    // On the canvas (#1283): a click puts the keys in the frame, where the editor runs.
+    const canvas = await openScreensaverEditor(page, 'landscape');
+    const clock = canvas.locator('[data-editor-widget="clock"]');
+    const box = async () => (await boxes(canvas, '[data-editor-widget]')).clock!;
     const near = (a: number, b: number) => Math.abs(a - b) <= 2;
 
     // Select (move mode): an arrow moves it one cell, keeping its size.
@@ -1362,6 +1805,16 @@ test.describe('editor keys (#987)', () => {
     await page.keyboard.press('ArrowLeft');
     await expect.poll(async () => (await box()).x).toBeLessThan(moved.x - 4);
 
+    // From its settings in the Widgets panel (#1323), on the editor page and
+    // not in the frame, the keys still reach it, as they did from the strip
+    // that sat over the canvas.
+    const glass = page.locator('[data-editor-sheet="widgets"] [data-widget-settings="clock"]').getByLabel('Glass fill');
+    await glass.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(async () => (await box()).x).toBeGreaterThan(start.x + 4);
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(async () => (await box()).x).toBeLessThan(start.x + 4);
+
     // Second tap: resize mode. Down grows it a cell, left shrinks it a cell.
     await clock.click();
     const before = await box();
@@ -1374,18 +1827,118 @@ test.describe('editor keys (#987)', () => {
     expect(Math.abs((before.w - resized.w) - cell) <= 2, 'one cell narrower').toBe(true);
 
     // Typing in a field does nothing to the layout.
-    await page.evaluate(() => { const i = document.createElement('input'); i.id = 'typing-probe'; document.body.appendChild(i); });
-    await page.locator('#typing-probe').focus();
+    await canvas.locator('body').evaluate(() => { const i = document.createElement('input'); i.id = 'typing-probe'; document.body.appendChild(i); });
+    await canvas.locator('#typing-probe').focus();
     await page.keyboard.press('Backspace');
     await page.keyboard.press('ArrowRight');
     await expect(clock).toBeVisible();
     expect(near((await box()).x, resized.x), 'arrows in a field leave the widget').toBe(true);
-    await page.evaluate(() => document.getElementById('typing-probe')?.remove());
+    await canvas.locator('body').evaluate(() => document.getElementById('typing-probe')?.remove());
 
     // Still selected: Delete removes it; Undo brings it back.
     await page.keyboard.press('Delete');
     await expect(clock).toHaveCount(0);
-    await page.getByRole('listitem').filter({ hasText: 'Widget removed.' }).getByRole('button', { name: 'Undo' }).click();
+    await canvas.getByRole('listitem').filter({ hasText: 'Widget removed.' }).getByRole('button', { name: 'Undo' }).click();
     await expect(clock).toBeVisible();
+  });
+});
+
+/**
+ * The upgrade from v1.30.1 (#1154). v1.30.1 kept one screensaver arrangement
+ * in each browser, and a dashboard with none of its own showed it over
+ * photos. The upgrade (0036, 0039) leaves such a dashboard resting over
+ * photos with no arrangement, and once any other dashboard has one, the
+ * default would show instead. The browser carries its arrangement onto the
+ * dashboard it shows, so resting and night look as they did.
+ */
+test.describe('the upgrade from v1.30.1', () => {
+  test.skip(!HAS_TEST_DB, 'needs the seeded test database to log in and create dashboards');
+  test.use({ viewport: { width: 1280, height: 720 } });
+  test.setTimeout(120_000);
+
+  // Shopping and the clock, where the default has the clock, weather and messages.
+  const KEPT = [
+    { i: 'clock', x: 2, y: 2, w: 16, h: 10, visible: true },
+    { i: 'shopping', x: 24, y: 4, w: 14, h: 14, visible: true },
+    { i: 'messages', x: 32, y: 16, w: 16, h: 12, visible: false },
+    { i: 'weather', x: 32, y: 28, w: 16, h: 8, visible: false },
+  ];
+  const OTHER = [{ i: 'weather', x: 0, y: 0, w: 16, h: 8, visible: true }];
+
+  async function resting(page: Page, slug: string, at: string) {
+    await page.clock.setFixedTime(new Date(at));
+    await page.goto(`/d/${slug}`);
+    await page.locator('.widget-cell[data-widget]').first().waitFor({ timeout: 60000 });
+    await waitForQuiet(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('prism:screensaver')));
+    await page.locator('.fixed.inset-0.z-9999 .widget-cell[data-widget]').first().waitFor();
+    await page.waitForTimeout(1500);
+    return page.evaluate(() => {
+      const out: Record<string, { x: number; y: number; w: number; h: number }> = {};
+      document.querySelectorAll<HTMLElement>('.fixed.inset-0.z-9999 .widget-cell[data-widget]').forEach((el) => {
+        const b = el.getBoundingClientRect();
+        out[el.dataset.widget!] = { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) };
+      });
+      return {
+        widgets: out,
+        sky: !!document.querySelector('[data-testid="night-sky"]'),
+        night: !!document.querySelector('[data-screensaver-night]'),
+        dim: (() => { const d = document.querySelector('[data-idle-dim]'); return d ? Number(getComputedStyle(d).opacity) : 0; })(),
+      };
+    });
+  }
+
+  test('a dashboard with no screensaver of its own rests, by day and at night, with the one this browser kept, and keeps it', async ({ page }) => {
+    const login = await page.request.post('/api/auth/login', { data: { userId: getSeededParentId(), pin: PIN } });
+    expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    const stamp = Date.now();
+    // Both as the upgrade leaves a v1.30.1 dashboard: over photos, one with
+    // an arrangement saved in the editor, one never saved.
+    const saved = await (await page.request.post('/api/layouts', {
+      data: { name: `Upgrade saved ${stamp}`, widgets: FIRST_SCREEN_TEMPLATE.widgets, screensaverWidgets: OTHER, idleBackground: { source: 'photos' } },
+    })).json();
+    const plain = await (await page.request.post('/api/layouts', {
+      data: { name: `Upgrade plain ${stamp}`, widgets: FIRST_SCREEN_TEMPLATE.widgets, idleBackground: { source: 'photos' } },
+    })).json();
+    expect(plain.screensaverWidgets, 'precondition: no arrangement of its own').toBeNull();
+
+    await weatherAt(page, { lat: 45, lon: -100 });
+    await page.addInitScript((kept) => {
+      // Once per test: what a v1.30.1 browser holds. Drift is stilled only to measure.
+      if (sessionStorage.getItem('upgrade-seeded')) return;
+      localStorage.removeItem('prism-screensaver-carried');
+      localStorage.setItem('prism-screensaver-layout', JSON.stringify(kept));
+      localStorage.setItem('prism-screensaver-drift', 'off');
+      localStorage.setItem('prism-perf-mode', 'false');
+      sessionStorage.setItem('upgrade-seeded', '1');
+    }, KEPT);
+
+    try {
+      const day = await resting(page, plain.slug, NOON);
+      expect(Object.keys(day.widgets).sort(), 'by day: the arrangement this browser kept').toEqual(['clock', 'shopping']);
+      expect(day.sky).toBe(false);
+
+      // Carried onto the dashboard, so the phone editor and every screen see it.
+      const carried = async () => ((await (await page.request.get(`/api/layouts/${plain.id}`)).json()).screensaverWidgets ?? [])
+        .filter((w: { visible?: boolean }) => w.visible).map((w: { i: string }) => w.i).sort();
+      await expect.poll(carried).toEqual(['clock', 'shopping']);
+      expect(await page.evaluate(() => localStorage.getItem('prism-screensaver-carried'))).toBe('1');
+
+      // At night the same widgets in the same places, over photos, not dimmed.
+      const night = await resting(page, plain.slug, NIGHT);
+      expect(day.night, 'precondition: noon is day').toBe(false);
+      expect(night.night, 'precondition: it is night by the dashboard\'s rule').toBe(true);
+      expect(night.widgets, 'night: unchanged from the day').toEqual(day.widgets);
+      expect(night.sky, 'night: still photos').toBe(false);
+      expect(night.dim, 'night: no dimming').toBe(0);
+
+      // A carry-over never replaces an arrangement already saved.
+      const again = await page.request.patch(`/api/layouts/${saved.id}`, { data: { screensaverWidgets: KEPT, carryOver: true } });
+      expect(again.ok()).toBe(true);
+      expect((await again.json()).screensaverWidgets).toEqual(OTHER);
+    } finally {
+      await page.request.delete(`/api/layouts/${saved.id}`);
+      await page.request.delete(`/api/layouts/${plain.id}`);
+    }
   });
 });

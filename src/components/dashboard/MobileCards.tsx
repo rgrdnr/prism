@@ -6,6 +6,7 @@ import { addDays, format, isSameDay, parseISO } from 'date-fns';
 import Link from 'next/link';
 import {
   Calendar,
+  Hourglass,
   Cloud,
   Sun,
   CloudRain,
@@ -28,9 +29,12 @@ import {
 } from 'lucide-react';
 import type { useDashboardData } from './useDashboardData';
 import type { CalendarEvent } from '@/types/calendar';
+import { useCountdown } from '@/lib/hooks/useCountdown';
+import { countdownSentence } from '@/lib/countdown';
 import type { BusRouteStatus, BusPrediction } from '@/lib/hooks/useBusTracking';
 import type { LiveTrack } from '@/lib/hooks/useBusLive';
-import { LiveBusSummary } from '@/components/widgets/bus/BusLiveView';
+import { BusLiveMiniMap, LiveBusSummary } from '@/components/widgets/bus/BusLiveView';
+import type { BusMapCamera, BusMapStyle } from '@/lib/map/busMapOptions';
 import { useTimeFormat } from '@/components/providers';
 import { eventStartDisplayDate, formatDisplayTime, isCalendarEventPast, toDisplayDate } from '@/lib/utils/timeFormat';
 import { useLocalDateKey } from '@/lib/hooks/useLocalDateKey';
@@ -243,6 +247,16 @@ export function MessagesCard({ data }: { data: DashData['messages'] }) {
   );
 }
 
+export function CountdownCard({ settings, events }: { settings?: Record<string, unknown>; events?: CalendarEvent[] }) {
+  const all = useCountdown(settings, events);
+  if (all.length === 0) return null;
+  return (
+    <CardShell icon={<Hourglass className="h-4 w-4 text-rose-500" />} title="Countdown">
+      {all.map((r, n) => <p key={n} className="text-sm" data-countdown-card>{countdownSentence(r)}</p>)}
+    </CardShell>
+  );
+}
+
 export function BirthdaysCard({ data, onOpen }: { data: DashData['birthdays']; onOpen?: () => void }) {
   const upcoming = useMemo(() => {
     if (!data.birthdays) return [];
@@ -348,15 +362,19 @@ function busStatusText(p: BusPrediction): string {
   }
 }
 
-export function BusTrackingCard({ routes, live, provider }: {
+export function BusTrackingCard({ routes, live, provider, liveMap, onOpen }: {
   routes: BusRouteStatus[];
   live?: LiveTrack | null;
   /** Whether a live provider feeds the routes; then the email view is never shown. Null until known. */
   provider?: boolean | null;
+  /** While the bus is moving: a small map of it under the summary (#1416). */
+  liveMap?: { clockOffsetMs: number; mapStyle: BusMapStyle; camera: BusMapCamera };
+  /** Opens the full live map. */
+  onOpen?: () => void;
 }) {
   if (live) {
     return (
-      <CardShell icon={<Bus className="h-4 w-4 text-amber-600" />} title="Bus Tracker" count={1}>
+      <CardShell icon={<Bus className="h-4 w-4 text-amber-600" />} title="Bus Tracker" count={1} onOpen={onOpen}>
         <div className="space-y-0.5">
           <span className="text-xs font-medium truncate block">{live.routeLabel}</span>
           <div className="flex items-center gap-1.5">
@@ -364,6 +382,7 @@ export function BusTrackingCard({ routes, live, provider }: {
             <LiveBusSummary track={live} className="text-2xs text-muted-foreground" />
           </div>
         </div>
+        {liveMap && <BusLiveMiniMap track={live} {...liveMap} className="mt-2 h-40" />}
       </CardShell>
     );
   }

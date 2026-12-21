@@ -44,6 +44,7 @@ import { compareTaskDue, dueLocalDate, isTaskOverdue } from '@/lib/utils/taskDue
 import type { Task } from '@/types';
 import { addDaysToKey } from '@/lib/utils/zonedDate';
 import { useDisplayToday } from '@/components/providers';
+import { withSubtasks } from '@/lib/tasks/subtasks';
 export type { Task };
 
 
@@ -106,20 +107,30 @@ export const TasksWidget = React.memo(function TasksWidget({
   className,
 }: TasksWidgetProps) {
   const allTasks = externalTasks || [];
+  const { today, timeZone } = useDisplayToday();
 
+  // Overdue open tasks first, so the cap never hides them behind tasks that
+  // are not due yet (#1445); then priority; then due, with undated tasks last.
   const { filteredTasks, displayTasks } = useMemo(() => {
     const priorityOrder = { high: 0, medium: 1, low: 2 };
+    const now = new Date();
     let filtered = allTasks;
     if (userId) filtered = filtered.filter((t) => t.assignedTo?.id === userId);
     if (!showCompleted) filtered = filtered.filter((t) => !t.completed);
+    const overdue = new Set(
+      filtered.filter((t) => !t.completed && isTaskOverdue(t, now, timeZone)).map((t) => t.id),
+    );
     filtered = [...filtered].sort((a, b) => {
-      const diff = priorityOrder[a.priority] - priorityOrder[b.priority];
+      const late = (overdue.has(a.id) ? 0 : 1) - (overdue.has(b.id) ? 0 : 1);
+      if (late !== 0) return late;
+      const diff = (priorityOrder[a.priority] ?? 1) - (priorityOrder[b.priority] ?? 1);
       if (diff !== 0) return diff;
-      if (a.dueDate && b.dueDate) return compareTaskDue(a, b);
-      return 0;
+      return compareTaskDue(a, b);
     });
     return { filteredTasks: filtered, displayTasks: filtered.slice(0, maxTasks) };
-  }, [allTasks, userId, showCompleted, maxTasks]);
+    // `today` re-sorts when the day turns, so yesterday's tasks move up.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allTasks, userId, showCompleted, maxTasks, today, timeZone]);
 
   // Handle toggle - calls external handler which manages auth
   // No optimistic update since auth might be cancelled
@@ -170,10 +181,11 @@ export const TasksWidget = React.memo(function TasksWidget({
       ) : (
         <div className="overflow-auto h-full -mr-2 pr-2">
           <div className="space-y-2">
-            {displayTasks.map((task) => (
+            {withSubtasks(displayTasks).map(({ task, nested }) => (
               <TaskItem
                 key={task.id}
                 task={task}
+                nested={nested}
                 completed={task.completed || false}
                 onToggle={() => handleToggle(task.id, task.completed || false)}
                 onEdit={onTaskClick ? () => onTaskClick(task) : undefined}
@@ -203,11 +215,14 @@ function TaskItem({
   completed,
   onToggle,
   onEdit,
+  nested = false,
 }: {
   task: Task;
   completed: boolean;
   onToggle: () => void;
   onEdit?: () => void;
+  /** A subtask, drawn indented under its parent (#1200). */
+  nested?: boolean;
 }) {
   // Format due date
   // Re-renders at the display zone's midnight, so "Today" and "Tomorrow" move
@@ -227,8 +242,10 @@ function TaskItem({
       aria-pressed={completed}
       onClick={onToggle}
       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggle(); } }}
+      data-subtask={nested || undefined}
       className={cn(
         'flex items-start gap-3 p-2 rounded-lg cursor-pointer select-none',
+        nested && 'ml-5',
         'hover:bg-accent/50 transition-colors',
         'touch-action-manipulation',
         completed && 'opacity-60'

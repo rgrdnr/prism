@@ -27,6 +27,10 @@ import {
   Soup,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { RepeatPicker, type Repeat } from '@/components/modals/RepeatPicker';
+import { buildRepeatRule } from '@/lib/utils/repeatRule';
+import { mealDate } from '@/lib/utils/mealDate';
+import { useTimeFormat } from '@/components/providers';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -45,6 +49,9 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageLoader } from '@/components/ui/spinner';
 import { useMealsViewData } from './useMealsViewData';
 import { useMealTouchDrag } from './useMealTouchDrag';
+import { DayForecast } from './DayForecast';
+import { useWeather } from '@/lib/hooks/useWeather';
+import type { ForecastDay } from '@/components/widgets/WeatherWidget';
 import { useRecipes, type Recipe } from '@/lib/hooks/useRecipes';
 import { useAuth } from '@/components/providers';
 import type { Meal } from '@/types';
@@ -67,6 +74,7 @@ function getMealTypeEmoji(mealType: string): string {
 export function MealsView() {
   const isMobile = useIsMobile();
   const { requireAuth } = useAuth();
+  const { data: weather } = useWeather();
   const {
     weekStartsOn, today, currentWeek, weekOfString, loading,
     showAddModal, setShowAddModal,
@@ -196,7 +204,7 @@ export function MealsView() {
                 const isDayToday = format(dayDate, 'yyyy-MM-dd') === format(today, 'yyyy-MM-dd');
                 const isPast = isBefore(dayDate, today) && !isDayToday;
                 return (
-                  <DayRow key={day} day={day} date={dayDate} meals={dayMeals} isToday={isDayToday} isPast={isPast}
+                  <DayRow key={day} day={day} date={dayDate} meals={dayMeals} isToday={isDayToday} isPast={isPast} forecast={weather?.forecast}
                     isTomorrow={format(dayDate, 'yyyy-MM-dd') === format(addDays(today, 1), 'yyyy-MM-dd')}
                     recipeImage={(id) => recipes.find((r) => r.id === id)?.imageUrl ?? null}
                     onAddMeal={() => handleAddWithAuth(day)}
@@ -238,8 +246,8 @@ export function MealsView() {
 }
 
 
-function DayRow({ day, date, meals, isToday, isTomorrow, isPast, recipeImage, onAddMeal, onMarkCooked, onUnmarkCooked, onEdit, onDelete, onDropMeal }: {
-  day: Meal['dayOfWeek']; date: Date; meals: Meal[]; isToday: boolean; isTomorrow?: boolean; isPast: boolean;
+function DayRow({ day, date, meals, isToday, isTomorrow, isPast, forecast, recipeImage, onAddMeal, onMarkCooked, onUnmarkCooked, onEdit, onDelete, onDropMeal }: {
+  day: Meal['dayOfWeek']; date: Date; meals: Meal[]; isToday: boolean; isTomorrow?: boolean; isPast: boolean; forecast?: ForecastDay[];
   recipeImage?: (recipeId: string) => string | null;
   onAddMeal: () => void; onMarkCooked: (id: string) => void; onUnmarkCooked: (id: string) => void;
   onEdit: (meal: Meal) => void; onDelete: (id: string) => void; onDropMeal: (id: string, day: Meal['dayOfWeek']) => void;
@@ -264,6 +272,7 @@ function DayRow({ day, date, meals, isToday, isTomorrow, isPast, recipeImage, on
             {isToday ? 'Today' : isTomorrow ? 'Tomorrow' : day}
           </h3>
           <span className="text-caption text-muted-foreground">{format(date, 'MMM d')}</span>
+          <DayForecast date={date} isPast={isPast} forecast={forecast} />
         </div>
         <Button variant="ghost" size="sm" onClick={onAddMeal} className="h-7 text-xs"><Plus className="h-3 w-3 mr-1" /> Add</Button>
       </div>
@@ -366,8 +375,19 @@ export function MealModal({ weekOf, meal, defaultDay, dayOptions, recipes, onClo
   const [name, setName] = useState(meal?.name || '');
   const [description, setDescription] = useState(meal?.description || '');
   const initialDay: Meal['dayOfWeek'] = meal?.dayOfWeek || defaultDay || dayOptions[0] || 'sunday';
-  const [dayOfWeek, setDayOfWeek] = useState<Meal['dayOfWeek']>(initialDay);
+  // A new meal can go on several days at once (#1496); an edit moves one meal.
+  const [days, setDays] = useState<Meal['dayOfWeek'][]>([initialDay]);
+  const pickDay = (option: Meal['dayOfWeek']) => {
+    if (meal) { setDays([option]); return; }
+    setDays((prev) => prev.includes(option)
+      ? (prev.length > 1 ? prev.filter((d) => d !== option) : prev)
+      : dayOptions.filter((d) => d === option || prev.includes(d)));
+  };
   const [mealType, setMealType] = useState<Meal['mealType']>(meal?.mealType || 'dinner');
+  // A new meal can repeat (#1572), counted from its (first) day.
+  const { displayTimezone } = useTimeFormat();
+  const [repeat, setRepeat] = useState<Repeat>({ kind: 'none' });
+  const repeatStart = mealDate(weekOf, days[0] ?? initialDay);
   const [mealTime, setMealTime] = useState<string>(meal?.mealTime || '');
   const [prepTime, setPrepTime] = useState(meal?.prepTime?.toString() || '');
   const [cookTime, setCookTime] = useState(meal?.cookTime?.toString() || '');
@@ -401,7 +421,11 @@ export function MealModal({ weekOf, meal, defaultDay, dayOptions, recipes, onClo
     e.preventDefault();
     if (!name.trim()) return;
     onSave({
-      name: name.trim(), description: description.trim() || undefined, weekOf, dayOfWeek, mealType,
+      name: name.trim(), description: description.trim() || undefined, weekOf, dayOfWeek: days[0], mealType,
+      ...(meal ? {} : { daysOfWeek: days }),
+      ...(meal || repeat.kind === 'none' ? {} : {
+        repeat: repeat.kind === 'custom' ? buildRepeatRule(repeat.spec, repeatStart, true, displayTimezone) : repeat.rule,
+      }),
       mealTime: mealTime || null,
       prepTime: prepTime ? parseInt(prepTime) : undefined, cookTime: cookTime ? parseInt(cookTime) : undefined,
       recipeUrl: recipeUrl.trim() || undefined, recipeId: selectedRecipeId || undefined,
@@ -498,13 +522,28 @@ export function MealModal({ weekOf, meal, defaultDay, dayOptions, recipes, onClo
           <div><label className="text-sm font-medium">Name</label><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Meal name..." autoFocus={recipes.length === 0} /></div>
           <div><label className="text-sm font-medium">Description (optional)</label><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Any details..." /></div>
           <div>
-            <label className="text-sm font-medium">Day</label>
-            <div className="grid grid-cols-4 gap-2 mt-1">
+            <label className="text-sm font-medium">{meal ? 'Day' : 'Days'}</label>
+            <div className="grid grid-cols-4 gap-2 mt-1" role="group" aria-label={meal ? 'Day' : 'Days'}>
               {dayOptions.map((option) => (
-                <Button key={option} type="button" variant={dayOfWeek === option ? 'default' : 'outline'} size="sm" onClick={() => setDayOfWeek(option)} className="capitalize text-xs">{option.slice(0, 3)}</Button>
+                <Button key={option} type="button" variant={days.includes(option) ? 'default' : 'outline'} size="sm" onClick={() => pickDay(option)}
+                  aria-pressed={days.includes(option)} aria-label={option[0]!.toUpperCase() + option.slice(1)} data-meal-day={option}
+                  className="capitalize text-xs">{option.slice(0, 3)}</Button>
               ))}
             </div>
+            {!meal && <p className="text-xs text-muted-foreground mt-1">Pick more than one day to put the meal on each, such as leftovers.</p>}
           </div>
+          {/* Repeat (#1572): each picked day repeats on its own. */}
+          {!meal && (
+            <div data-meal-repeat>
+              <label className="text-sm font-medium">Repeat</label>
+              <RepeatPicker value={repeat} onChange={setRepeat} startKey={repeatStart} timeZone={displayTimezone} />
+              {repeat.kind !== 'none' && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  {days.length > 1 ? 'Each day you picked repeats.' : 'It goes on the planner ahead of time.'} Delete one to choose between that meal and every later one.
+                </p>
+              )}
+            </div>
+          )}
           <div>
             <label className="text-sm font-medium">Meal Type</label>
             <div className="flex gap-2 mt-1 flex-wrap">

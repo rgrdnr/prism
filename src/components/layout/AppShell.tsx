@@ -31,7 +31,6 @@ import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/lib/hooks/useIsMobile';
 import { useAutoHideUI } from '@/lib/hooks/useAutoHideUI';
 import { useInactivityRedirect } from '@/lib/hooks/useInactivityRedirect';
-import { useNoRubberBand } from '@/lib/hooks/useNoRubberBand';
 
 /**
  * APP SHELL PROPS
@@ -62,10 +61,24 @@ export interface AppShellProps {
    * their own navigation for now (#924).
    */
   dock?: 'wall';
-  /** This screen's jobs, for the dock's More panel. */
+  /** This screen's jobs, for the dock's More panel; left out, the jobs every page can do (#1257). */
   screenJobs?: React.ReactNode;
-  /** The phone menu's Cards and Reorder; off when the page has no cards (Simple's Today). */
+  /** A phone's More > This phone > Cards and Reorder: only on a dashboard of cards, not Today (#1354). */
   cardTools?: boolean;
+}
+
+/** The page dock's height, 68px, with its 1rem gap and the safe area (#923). */
+export const PAGE_DOCK_ROOM = 'calc(68px + 1.5rem + env(safe-area-inset-bottom, 0px))';
+
+/**
+ * The same room in pixels, for what lays itself out in pixels: the dashboard
+ * keeps it clear when its dock stays on screen (#1232). Read once from the
+ * root font size; a wall has no safe area at its foot.
+ */
+export function usePageDockRoomPx(): number {
+  const [rem] = React.useState(() =>
+    typeof document === 'undefined' ? 14 : parseFloat(getComputedStyle(document.documentElement).fontSize) || 14);
+  return 68 + 1.5 * rem;
 }
 
 /**
@@ -102,12 +115,10 @@ export function AppShell({
   className,
   dock,
   screenJobs,
-  cardTools = true,
+  cardTools = false,
 }: AppShellProps) {
   const isMobile = useIsMobile();
-  // Every phone page: no drag past the ends, none at all on a page that fits.
-  useNoRubberBand(isMobile);
-  const { uiHidden } = useAutoHideUI();
+  const { uiHidden, wallDockTucked } = useAutoHideUI();
   useInactivityRedirect();
   const [measureHideNav, setMeasureHideNav] = React.useState(false);
 
@@ -128,8 +139,10 @@ export function AppShell({
 
   // One navigation everywhere (#924): the wall's dock on a dashboard on a
   // larger screen, in either orientation; the dock on screen everywhere else,
-  // phones included. The rail and the portrait bar are gone.
-  const wallDock = dock === 'wall' && !isMobile;
+  // phones included. The rail and the portrait bar are gone. With this
+  // screen's Auto-hide navigation off, a dashboard keeps the dock on screen
+  // too, as every other page does (#1232).
+  const wallDock = dock === 'wall' && !isMobile && wallDockTucked;
   const pageDockShown = !hideNav && !wallDock && !measureHideNav;
   const showMobileNav = isMobile;
 
@@ -138,13 +151,13 @@ export function AppShell({
       className={cn('relative min-h-[var(--app-vh,var(--screen-h,100dvh))]', !showWallpaper && 'bg-background')}
       // The dock's height (68px, its 1rem gap and the safe area), for the page
       // to reserve and for anything else fixed at the foot to sit above (#923).
-      style={pageDockShown ? ({ '--nav-bottom': 'calc(68px + 1.5rem + env(safe-area-inset-bottom, 0px))' } as React.CSSProperties) : undefined}
+      style={pageDockShown ? ({ '--nav-bottom': PAGE_DOCK_ROOM } as React.CSSProperties) : undefined}
     >
       {/* WALLPAPER BACKGROUND (only on dashboard/screensaver) */}
       {showWallpaper && <WallpaperBackground />}
 
       {/* THE DOCK ON EVERY OTHER PAGE (#923) */}
-      {pageDockShown && <Dock mode="page" user={user} onLogin={onLogin} onLogout={onLogout} />}
+      {pageDockShown && <Dock mode="page" user={user} onLogin={onLogin} onLogout={onLogout} screenJobs={screenJobs} cardTools={cardTools} />}
 
       {/* THE DOCK ON THE WALL (#922) */}
       {!hideNav && wallDock && !measureHideNav && (
@@ -171,9 +184,9 @@ export function AppShell({
         {children}
       </main>
 
-      {/* MOBILE FAB - the phone's own tools (cards, reorder, scan) */}
+      {/* The phone's round button: the page's Add, or nothing (#1354) */}
       {!hideNav && showMobileNav && (
-        <MobileFab user={user} onLogin={onLogin} onLogout={onLogout} uiHidden={uiHidden || measureHideNav} cardTools={cardTools} />
+        <MobileFab uiHidden={uiHidden || measureHideNav} />
       )}
 
       {/* Once per screen after an update (#1032). */}

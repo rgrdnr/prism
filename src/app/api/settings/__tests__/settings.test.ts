@@ -44,6 +44,7 @@ const mockInvalidateEntity = jest.fn();
 
 jest.mock('@/lib/cache/cacheKeys', () => ({
   invalidateEntity: (...a: unknown[]) => mockInvalidateEntity(...a),
+  invalidateEntities: (...a: unknown[]) => a.forEach((e) => mockInvalidateEntity(e)),
 }));
 
 // --- Other mocks ---
@@ -51,7 +52,12 @@ const mockLogActivity = jest.fn();
 jest.mock('@/lib/services/auditLog', () => ({ logActivity: (...a: unknown[]) => mockLogActivity(...a) }));
 jest.mock('@/lib/utils/logError', () => ({ logError: jest.fn() }));
 jest.mock('drizzle-orm', () => ({ eq: jest.fn() }));
-jest.mock('@/lib/setup', () => ({ isSetupComplete: jest.fn() }));
+jest.mock('@/lib/setup', () => ({ setupWindowOpen: async () => !(await jest.requireMock('@/lib/setup').isSetupComplete()),  isSetupComplete: jest.fn() }));
+
+const mockRequireSettingsPin = jest.fn();
+jest.mock('@/lib/auth/settingsAuth', () => ({
+  requireSettingsPin: (...a: unknown[]) => mockRequireSettingsPin(...a),
+}));
 
 import { GET, PATCH } from '../route';
 import { isSetupComplete } from '@/lib/setup';
@@ -86,6 +92,7 @@ describe('GET /api/settings', () => {
   });
 
   it('returns settings as key-value map', async () => {
+    mockRequireRole.mockReturnValue(null);
     const res = await GET();
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -116,6 +123,24 @@ describe('GET /api/settings', () => {
       expect(body.settings.security).toEqual({ requirePinForEveryChange: false });
     });
 
+    // #1224: an allowlist, so a key nobody listed stays private.
+    it('a caller who may not change settings gets only the keys the screens read', async () => {
+      const wallKeys = [
+        'theme', 'locale', 'timeFormat', 'timezone', 'weekStartsOn', 'hiddenPages', 'dockPages',
+        'calendarHiddenHours', 'calendarPastEvents', 'shoppingCategories', 'wallpaperScenery', 'photoCaptionDate',
+        'photoCaptionPlace', 'photoOnThisDay', 'input.virtualKeyboardEnabled',
+        'scanner.soundEnabled', 'scanner.soundStyle',
+      ];
+      const privateKeys = [
+        'location', 'busDriverNames', 'someKeyAddedLater', 'scanner.defaultListId', 'weather',
+      ];
+      mockGetDisplayAuth.mockResolvedValue({ userId: 'display', role: 'guest' });
+      mockRequireRole.mockReturnValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+      mockFrom.mockResolvedValue([...wallKeys, ...privateKeys].map((key) => ({ key, value: 'x' })));
+      const body = await (await GET()).json();
+      expect(Object.keys(body.settings).sort()).toEqual([...wallKeys].sort());
+    });
+
     it('a parent still reads every setting', async () => {
       mockRequireRole.mockReturnValue(null);
       mockFrom.mockResolvedValue(rows);
@@ -131,6 +156,7 @@ describe('PATCH /api/settings', () => {
     jest.clearAllMocks();
     mockRequireAuth.mockResolvedValue(parentAuth);
     mockRequireRole.mockReturnValue(null);
+    mockRequireSettingsPin.mockResolvedValue(null);
     mockInvalidateEntity.mockResolvedValue(undefined);
 
     // Default: setting does not yet exist → insert path
@@ -193,6 +219,31 @@ describe('PATCH /api/settings', () => {
 
     await PATCH(makePatchRequest({ key: 'location', value: 'London' }));
     expect(mockInvalidateEntity).toHaveBeenCalledWith('weather');
+  });
+
+  // Weekly goal and point totals start on the week-start day, and event days
+  // and chore due dates are worked out in the household zone (#1226).
+  it('drops cached goals and points when the week start changes', async () => {
+    mockWhere.mockResolvedValue([]);
+    const res = await PATCH(makePatchRequest({ key: 'weekStartsOn', value: '1' }));
+    expect(res.status).toBe(200);
+    expect(mockInvalidateEntity).toHaveBeenCalledWith('goals');
+    expect(mockInvalidateEntity).toHaveBeenCalledWith('points');
+    expect(mockInvalidateEntity).not.toHaveBeenCalledWith('events');
+  });
+
+  it('drops cached events and chores when the household time zone changes', async () => {
+    mockWhere.mockResolvedValue([]);
+    const res = await PATCH(makePatchRequest({ key: 'timezone', value: 'Asia/Kolkata' }));
+    expect(res.status).toBe(200);
+    expect(mockInvalidateEntity).toHaveBeenCalledWith('events');
+    expect(mockInvalidateEntity).toHaveBeenCalledWith('chores');
+  });
+
+  it('drops none of them for an unrelated setting', async () => {
+    mockWhere.mockResolvedValue([]);
+    await PATCH(makePatchRequest({ key: 'theme', value: 'light' }));
+    expect(mockInvalidateEntity).not.toHaveBeenCalled();
   });
 
   describe('unauthenticated setup-bootstrap exception for pinLength', () => {
@@ -303,15 +354,15 @@ describe('PATCH /api/settings', () => {
       expect(mockInsert).not.toHaveBeenCalled();
     });
 
-    // Placed in the first-paint script by the root layout, so only the three
-    // known words may be stored (#808).
+    // Placed in the first-paint script by the root layout, so only the four
+    // known words may be stored (#808, #1415).
     it.each(['sepia', "dark';alert(1)//", 1, null])('rejects the default mode %p', async (value) => {
       const res = await PATCH(makePatchRequest({ key: 'defaultThemeMode', value }));
       expect(res.status).toBe(400);
       expect(mockInsert).not.toHaveBeenCalled();
     });
 
-    it.each(['light', 'dark', 'system'])('accepts the default mode %s', async (value) => {
+    it.each(['light', 'dark', 'system', 'dark-at-night'])('accepts the default mode %s', async (value) => {
       const res = await PATCH(makePatchRequest({ key: 'defaultThemeMode', value }));
       expect(res.status).toBe(200);
     });
@@ -320,5 +371,72 @@ describe('PATCH /api/settings', () => {
       const res = await PATCH(makePatchRequest({ key: 'nightSkyAurora', value: true }));
       expect(res.status).toBe(200);
     });
+
+    it.each(['shown', 'hidden', '', true, 1])('rejects the past events mode %p', async (value) => {
+      const res = await PATCH(makePatchRequest({ key: 'calendarPastEvents', value }));
+      expect(res.status).toBe(400);
+      expect(mockInsert).not.toHaveBeenCalled();
+    });
+
+    it.each(['dim', 'hide'])('accepts the past events mode %p', async (value) => {
+      const res = await PATCH(makePatchRequest({ key: 'calendarPastEvents', value }));
+      expect(res.status).toBe(200);
+    });
+
+    // New and unnamed screens' idle and night look (#1351): every unnamed browser reads it.
+    it.each([
+      'photos',
+      { day: 'photos', night: 'photos', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 40 },
+      { day: 'lamp', night: 'photos', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 0 },
+      { day: 'photos', night: 'photos', switch: { by: 'clock', from: '21:00', to: '21:00' }, nightLevel: 0 },
+    ])('refuses the starting idle and night look %p', async (value) => {
+      const res = await PATCH(makePatchRequest({ key: 'screenStartingDay', value }));
+      expect(res.status).toBe(400);
+      expect(mockInsert).not.toHaveBeenCalled();
+    });
+
+    it('accepts a starting idle and night look', async () => {
+      const res = await PATCH(makePatchRequest({
+        key: 'screenStartingDay',
+        value: { day: 'photos', night: 'off', switch: { by: 'sun', duskOffset: 30, dawnOffset: -30 }, nightLevel: 50 },
+      }));
+      expect(res.status).toBe(200);
+    });
+
+    it('refuses "show", which the agenda no longer offers', async () => {
+      const res = await PATCH(makePatchRequest({ key: 'calendarPastEvents', value: 'show' }));
+      expect(res.status).toBe(400);
+    });
+  });
+});
+
+// #1529: the settings that decide who can do what need the Settings PIN.
+describe('PATCH /api/settings and the Settings PIN', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRequireAuth.mockResolvedValue(parentAuth);
+    mockRequireRole.mockReturnValue(null);
+    mockRequireSettingsPin.mockResolvedValue(NextResponse.json({ settingsPinRequired: true }, { status: 403 }));
+    mockSelect.mockReturnValue({ from: mockFrom });
+    mockFrom.mockReturnValue({ where: mockWhere });
+    mockWhere.mockResolvedValue([]);
+    mockInsert.mockReturnValue({
+      values: jest.fn().mockReturnValue({
+        onConflictDoUpdate: jest.fn().mockResolvedValue(undefined),
+        returning: jest.fn().mockResolvedValue([{ key: 'theme', value: 'light' }]),
+      }),
+    });
+  });
+
+  it.each(['security', 'displayUserId'])('refuses %s without a recent Settings PIN', async (key) => {
+    const res = await PATCH(makePatchRequest({ key, value: key === 'security' ? {} : 'parent-1' }));
+    expect(res.status).toBe(403);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('lets the theme, written from outside Settings too, through without it', async () => {
+    const res = await PATCH(makePatchRequest({ key: 'theme', value: 'light' }));
+    expect(res.status).toBe(200);
+    expect(mockRequireSettingsPin).not.toHaveBeenCalled();
   });
 });

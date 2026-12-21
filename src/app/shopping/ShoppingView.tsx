@@ -124,15 +124,23 @@ export function ShoppingView() {
   const { showCelebration, setShowCelebration } = useShoppingCelebration(activeListId, checkedItems, totalItems);
 
   const isMobile = useIsMobile();
-  // On a phone the round button adds an item (#1028): it brings up the list's add field.
-  usePageAdd('Add item', () => {
-    const field = document.querySelector<HTMLInputElement>('[data-shopping-add]');
-    field?.scrollIntoView({ block: 'center' });
-    field?.focus();
-  });
   const [shoppingMode, setShoppingMode] = useState(false);
   // The page opens on one calm list (#881); the category cards are behind Manage.
   const [manage, setManage] = useState(false);
+  // On a phone the round button adds an item (#1028): it brings up the list's add field.
+  // A tap before the list has loaded, or in Manage, finds no field (#1434): it
+  // asks for the list, and the field takes focus once it is there.
+  const [addRequested, setAddRequested] = useState(false);
+  usePageAdd('Add item', () => {
+    const field = document.querySelector<HTMLInputElement>('[data-shopping-add]');
+    if (!field) {
+      setManage(false);
+      setAddRequested(true);
+      return;
+    }
+    field.scrollIntoView({ block: 'center' });
+    field.focus();
+  });
 
   // Mobile-only: swipe to switch lists. The pill bar collapses into a
   // compact prev/dots/next indicator when there's more than one list.
@@ -246,7 +254,7 @@ export function ShoppingView() {
                   label: 'Edit List',
                   icon: Settings,
                   onClick: async () => {
-                    const user = await requireAuth("Who's editing this list?");
+                    const user = await requireAuth("Who's editing this list?", undefined, { parentsOnly: true });
                     if (user && user.role === 'parent') { setEditingList(activeList); setShowListModal(true); }
                     else if (user) toast({ title: 'Only parents can edit list settings', variant: 'warning' });
                   },
@@ -295,7 +303,7 @@ export function ShoppingView() {
                             <span className="ml-1.5 w-3 h-3 rounded-full inline-block"
                               style={{ backgroundColor: assignedMember.color }} title={`Assigned to ${assignedMember.name}`} />
                           )}
-                          <Badge variant="outline" className="ml-2 text-xs">{list.items.length}</Badge>
+                          <Badge variant="outline" className="ml-2 text-xs">{list.items.filter((i) => !i.checked).length}</Badge>
                         </Button>
                       );
                     })}
@@ -343,16 +351,18 @@ export function ShoppingView() {
                 action={<Button variant="outline" size="sm" onClick={handleNewList}>Create your first list</Button>}
               />
             </div>
-          ) : activeList && !manage && !shoppingMode ? (
+          ) : activeList && (shoppingMode || !manage) ? (
+            // Shopping mode is the list to shop from, ticked and added to (#1312).
             <div className="pb-24 pt-2">
               <ShoppingCalmList
                 // A new list starts fresh: a question left open belongs to the list it was asked on.
                 key={activeList.id}
                 items={activeList.items as ShoppingItem[]}
+                showChecked={showChecked}
                 order={effectiveCategoryOrder}
                 allCategories={categoryOrder}
                 onToggle={(id) => toggleItem(id)}
-                onEdit={handleEditItem}
+                onEdit={shoppingMode ? undefined : handleEditItem}
                 onAdd={(name) => apiAddItem(activeList.id, { name, category: 'other' })}
                 onFile={async (itemId, category) => {
                   const res = await fetch(`/api/shopping-items/${itemId}`, {
@@ -364,6 +374,8 @@ export function ShoppingView() {
                 }}
                 label={(id) => dynamicCategories.find((c) => c.id === id)?.name ?? (id === 'other' ? 'Other' : id.charAt(0).toUpperCase() + id.slice(1))}
                 color={getDynCategoryColor}
+                focusAdd={addRequested}
+                onAddFocused={() => setAddRequested(false)}
               />
             </div>
           ) : activeList ? (

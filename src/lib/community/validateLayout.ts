@@ -20,6 +20,9 @@ export const WIDGET_CONSTRAINTS: Record<string, { minW: number; minH: number }> 
   points:      { minW: 8, minH: 8 },
   busTracking: { minW: 8, minH: 6 },
   nowNext:     { minW: 12, minH: 4 },
+  countdown:   { minW: 6, minH: 4 },
+  sunArc:      { minW: 12, minH: 6 },
+  wifi:        { minW: 6, minH: 8 },
 };
 
 export const VALID_WIDGET_IDS = Object.keys(WIDGET_CONSTRAINTS);
@@ -51,7 +54,7 @@ export interface CommunityLayoutData {
   screenSizes: string[];
   orientation: 'landscape' | 'portrait';
   /** How the layout is drawn (#907). Absent means the grid. */
-  view?: 'today' | 'calendar';
+  view?: 'today';
   widgets: CommunityWidget[];
 }
 
@@ -213,7 +216,7 @@ export function projectCommunityLayout(
       : [],
     orientation: obj.orientation as 'landscape' | 'portrait',
     // Only the one other view is carried; anything else is the grid (#907).
-    ...(obj.view === 'today' || obj.view === 'calendar' ? { view: obj.view } : {}),
+    ...(obj.view === 'today' ? { view: obj.view } : {}),
     widgets,
   };
 }

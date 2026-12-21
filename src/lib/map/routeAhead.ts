@@ -18,6 +18,8 @@ export type LngLat = [number, number];
 
 /** Further than this from the usual path, the bus is not on it today. */
 export const OFF_PATH_M = 150;
+/** Two passes this close to the bus are both where it is. */
+const SAME_PLACE_M = 20;
 /** A path piece turned further than this from the bus's heading is another pass. */
 const SAME_WAY_DEG = 90;
 /** Points closer than this add nothing to a line at map zoom. */
@@ -55,12 +57,19 @@ function bearing(a: LngLat, b: LngLat): number {
   return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
 }
 
-function sameWay(path: LngLat[], i: number, heading: number): boolean {
-  const a = path[Math.max(0, i - 1)]!;
-  const b = path[Math.min(path.length - 1, i + 1)]!;
+/** Whether the line from a to b runs within SAME_WAY_DEG of `heading`. */
+function runsWay(a: LngLat, b: LngLat, heading: number): boolean {
   if (a === b) return true;
-  const off = Math.abs(((bearing(a, b) - heading + 540) % 360) - 180);
-  return off <= SAME_WAY_DEG;
+  return Math.abs(((bearing(a, b) - heading + 540) % 360) - 180) <= SAME_WAY_DEG;
+}
+
+/** How far the line a-b-c turns at b, degrees. */
+function turn(a: LngLat, b: LngLat, c: LngLat): number {
+  return Math.abs(((bearing(b, c) - bearing(a, b) + 540) % 360) - 180);
+}
+
+function sameWay(path: LngLat[], i: number, heading: number): boolean {
+  return runsWay(path[Math.max(0, i - 1)]!, path[Math.min(path.length - 1, i + 1)]!, heading);
 }
 
 /**
@@ -97,11 +106,22 @@ export function pathAhead(
   usual: LngLat[], bus: LngLat, target: LngLat, heading: number | null = null,
 ): LngLat[] | null {
   if (usual.length < 2) return null;
-  const from = nearest(usual, bus, 0, heading);
-  if (from.m > OFF_PATH_M) return null;
-  const to = nearest(usual, target, from.index);
-  if (to.m > OFF_PATH_M || to.index <= from.index) return null;
-  return [bus, ...usual.slice(from.index + 1, to.index + 1), target];
+  const along = (from: { index: number; m: number }) => {
+    if (from.index < 0 || from.m > OFF_PATH_M) return null;
+    const to = nearest(usual, target, from.index);
+    if (to.m > OFF_PATH_M || to.index <= from.index) return null;
+    return [bus, ...usual.slice(from.index + 1, to.index + 1), target];
+  };
+  const first = nearest(usual, bus, 0, heading);
+  const line = along(first);
+  if (line) return line;
+  // A place the path passes twice (the depot, at both ends) can match the
+  // pass after the target. Try again on the path up to the target, but only
+  // when the bus is as near that earlier pass, not when it is past the target.
+  const end = nearest(usual, target).index;
+  if (end <= 0) return null;
+  const earlier = nearest(usual.slice(0, end), bus, 0, heading);
+  return earlier.m <= first.m + SAME_PLACE_M ? along(earlier) : null;
 }
 
 /** Straight lines from the bus through the stops still to come, up to `target`. */
@@ -155,12 +175,19 @@ const SEARCH_AHEAD_M = 800;
 
 interface Placed { along: number; m: number; seg: number }
 
-/** Where `p` falls on `line`, searching segments from `from` up to `limit` metres on. */
-function place(line: LngLat[], cum: number[], p: LngLat, from: number, limit: number): Placed | null {
+/**
+ * Where `p` falls on `line`, searching segments from `from` up to `limit`
+ * metres on; with a heading, only segments that run that way, so a street the
+ * route uses twice is matched to the pass the bus is driving.
+ */
+function place(
+  line: LngLat[], cum: number[], p: LngLat, from: number, limit: number, heading: number | null = null,
+): Placed | null {
   let best: Placed | null = null;
   for (let i = from; i < line.length - 1 && cum[i]! - cum[from]! <= limit; i++) {
     const a = line[i]!;
     const b = line[i + 1]!;
+    if (heading !== null && !runsWay(a, b, heading)) continue;
     const len = cum[i + 1]! - cum[i]!;
     // Flat metres with `a` as origin.
     const k = 111_320 * Math.cos((a[1] * Math.PI) / 180);
@@ -171,6 +198,94 @@ function place(line: LngLat[], cum: number[], p: LngLat, from: number, limit: nu
     if (!best || m < best.m) best = { along: cum[i]! + len * t, m, seg: i };
   }
   return best;
+}
+
+/** A trace's heading is read over at least this far, past GPS wander while it stands still. */
+const HEADING_M = 30;
+
+/** The way `trace` heads from fix `k`: toward the first later fix HEADING_M away, or null. */
+function headingAt(trace: LngLat[], k: number): number | null {
+  for (let i = k + 1; i < trace.length; i++) {
+    if (metres(trace[k]!, trace[i]!) >= HEADING_M) return bearing(trace[k]!, trace[i]!);
+  }
+  return null;
+}
+
+/**
+ * Each pass of `line` within OFF_REFERENCE_M of `p`, as the nearest place on
+ * it; with a heading, only parts of the line that run that way.
+ */
+function passesNear(line: LngLat[], cum: number[], p: LngLat, heading: number | null): Placed[] {
+  const passes: Placed[] = [];
+  let pass: Placed | null = null;
+  for (let i = 0; i < line.length - 1; i++) {
+    const at = place(line, cum, p, i, 0);
+    const on = at && at.m <= OFF_REFERENCE_M && (heading === null || runsWay(line[i]!, line[i + 1]!, heading));
+    if (on) {
+      if (!pass || at.m < pass.m) pass = at;
+    } else if (pass && metres(line[i]!, line[i + 1]!) > 0) {
+      passes.push(pass);
+      pass = null;
+    }
+  }
+  if (pass) passes.push(pass);
+  return passes;
+}
+
+/** Fixes enough to tell the pass a trace is on from another: a few minutes of driving. */
+const JOIN_SCORE_FIXES = 30;
+
+/**
+ * How many of `trace`'s next JOIN_SCORE_FIXES fixes from `k` are placed on
+ * `line`, in order and only forward from segment `seg`.
+ */
+function placedForward(line: LngLat[], cum: number[], trace: LngLat[], k: number, seg: number): number {
+  let n = 0;
+  for (let i = k; i < Math.min(trace.length, k + JOIN_SCORE_FIXES); i++) {
+    const at = place(line, cum, trace[i]!, seg, SEARCH_AHEAD_M, i > k ? cameAt(trace, i) : null);
+    if (at && at.m <= OFF_REFERENCE_M) { n++; seg = at.seg; }
+  }
+  return n;
+}
+
+/** The way the bus came to fix `k`: from the latest earlier fix HEADING_M away, or null. */
+function cameAt(trace: LngLat[], k: number): number | null {
+  for (let i = k - 1; i >= 0; i--) {
+    if (metres(trace[i]!, trace[k]!) >= HEADING_M) return bearing(trace[i]!, trace[k]!);
+  }
+  return null;
+}
+
+/** How many fixes from the first near the line can be where the trace joins it. */
+const JOIN_FIXES = 10;
+
+/**
+ * Where `trace` joins `line`: the fix and pass from which the most of its
+ * fixes are placed in order. A route can end where it began, or use a street
+ * twice, so the pass nearest the first fix can be the last one, and placing
+ * forward from there would drop every fix after it. On a tie (a trip just
+ * started), the pass running the way the bus heads, then the earliest.
+ */
+function joinAt(line: LngLat[], cum: number[], trace: LngLat[]): { fix: number; seg: number } | null {
+  let best: { fix: number; seg: number; n: number; way: boolean } | null = null;
+  let first = -1;
+  for (let k = 0; k < trace.length && (first < 0 || k < first + JOIN_FIXES); k++) {
+    const heading = headingAt(trace, k);
+    const passes = [
+      ...(heading === null ? [] : passesNear(line, cum, trace[k]!, heading)),
+      ...passesNear(line, cum, trace[k]!, null),
+    ].filter((pass, i, all) => all.findIndex((other) => other.seg === pass.seg) === i);
+    if (passes.length === 0) continue;
+    if (first < 0) first = k;
+    // Every fix still to score lies on the best pass so far: nothing later can beat it.
+    if (best && best.n >= Math.min(JOIN_SCORE_FIXES, trace.length - k)) break;
+    for (const pass of passes) {
+      const n = placedForward(line, cum, trace, k, pass.seg);
+      const way = heading === null || runsWay(line[pass.seg]!, line[pass.seg + 1]!, heading);
+      if (!best || n > best.n || (n === best.n && way && !best.way)) best = { fix: k, seg: pass.seg, n, way };
+    }
+  }
+  return best && { fix: best.fix, seg: best.seg };
 }
 
 /**
@@ -187,6 +302,49 @@ function middleFix(fixes: LngLat[]): LngLat {
 }
 
 /**
+ * The trace the others agree with most: the most of their fixes lie within
+ * OFF_REFERENCE_M of it and the most of its fixes within that of them, the
+ * longer on a tie. combineTraces builds on it,
+ * and a fix too far from it is left out, so building on a day the bus went
+ * another way would keep that day's streets and drop the usual ones.
+ */
+function mostTypical(traces: LngLat[][]): LngLat[] {
+  const lines = traces.map((t) => {
+    const line = thinPath(t);
+    const cum = [0];
+    for (let i = 1; i < line.length; i++) cum.push(cum[i - 1]! + metres(line[i - 1]!, line[i]!));
+    return { line, cum };
+  });
+  /** How many of `trace`'s fixes lie on trace `j`. */
+  const onTrace = (trace: LngLat[], j: number): number => {
+    const { line, cum } = lines[j]!;
+    let on = 0;
+    for (const p of trace) {
+      const at = place(line, cum, p, 0, Infinity);
+      if (at && at.m <= OFF_REFERENCE_M) on++;
+    }
+    return on;
+  };
+  let best = 0;
+  let bestScore = -1;
+  for (let c = 0; c < traces.length; c++) {
+    // Fixes that agree, counted both ways round: a sparse trace's long straight
+    // lines between fixes take in others' fixes easily, but few of its own
+    // fixes lie on the others when it went its own way.
+    let score = 0;
+    for (let o = 0; o < traces.length; o++) {
+      if (o === c) continue;
+      score += onTrace(traces[o]!, c) + onTrace(traces[c]!, o);
+    }
+    if (score > bestScore || (score === bestScore && traces[c]!.length > traces[best]!.length)) {
+      best = c;
+      bestScore = score;
+    }
+  }
+  return traces[best]!;
+}
+
+/**
  * One path from several trips' traces of the same route. Fixes arrive every
  * 10 to 30 s, so a single trace cuts corners between them; on different days
  * they land in different places. Every fix is placed by its distance along a
@@ -194,21 +352,28 @@ function middleFix(fixes: LngLat[]): LngLat {
  * route order on a second pass) and each short piece keeps its middle fix, so
  * the path fills in toward the real road with each trip. Each trace is placed
  * in order, only ever moving forward, so a street driven twice (out of the
- * depot and back along the route) keeps both passes in their place.
+ * depot and back along the route) keeps both passes in their place. Each
+ * trace joins the reference where the most of its fixes then follow on
+ * (joinAt), not at the pass nearest its first fix: a route that ends where it
+ * began would otherwise place a whole day's trip at its very end, leaving the
+ * path as sparse as the one trip it started from.
  */
 export function combineTraces(traces: LngLat[][]): LngLat[] {
   const usable = traces.filter((t) => t.length >= 2);
   if (usable.length === 0) return [];
-  let reference = thinPath([...usable].sort((a, b) => b.length - a.length)[0]!);
+  let reference = thinPath(mostTypical(usable));
   for (let pass = 0; pass < 2 && reference.length >= 2; pass++) {
     const cum = [0];
     for (let i = 1; i < reference.length; i++) cum.push(cum[i - 1]! + metres(reference[i - 1]!, reference[i]!));
     const pieces = new Map<number, { p: LngLat; along: number }[]>();
     for (const trace of usable) {
-      let seg: number | null = null;
-      for (const p of trace) {
-        // The first fix may be anywhere on the route; after that, only ahead.
-        const at: Placed | null = seg === null ? place(reference, cum, p, 0, Infinity) : place(reference, cum, p, seg, SEARCH_AHEAD_M);
+      const join = joinAt(reference, cum, trace);
+      if (!join) continue;
+      let seg = join.seg;
+      for (let i = join.fix; i < trace.length; i++) {
+        const p = trace[i]!;
+        // Only ever ahead of where the trace joined the route, on the pass heading its way.
+        const at = place(reference, cum, p, seg, SEARCH_AHEAD_M, i > join.fix ? cameAt(trace, i) : null);
         if (!at || at.m > OFF_REFERENCE_M) continue;
         seg = at.seg;
         const key = Math.floor(at.along / PIECE_M);
@@ -225,10 +390,83 @@ export function combineTraces(traces: LngLat[][]): LngLat[] {
     if (next.length < 2) break;
     reference = next;
   }
-  // Already one point per piece; thinning further would cut the corners again.
-  return reference;
+  // Already one point per piece. Thinning further, or fitting straight lines
+  // to the pieces, cuts the corners and turns curved streets into polygons.
+  return withoutSpikes(smoothPath(withoutSpikes(reference)));
 }
 
+/**
+ * How far along the path, each way, a point is averaged with its neighbours.
+ * GPS wanders 10 to 30 m either side of the road and the path keeps one fix
+ * per 10 m piece, so unsmoothed it wobbles from piece to piece (#1510).
+ */
+export const SMOOTH_M = 20;
+/** How far each way the path is looked along to tell a corner from a wobble. */
+const CORNER_SPAN_M = 50;
+/** Turned this far over CORNER_SPAN_M each way, the road turns: keep the point. */
+const CORNER_DEG = 40;
+
+/**
+ * Each point moved to the average of the points within SMOOTH_M of it along
+ * the path, except near a corner, where averaging would cut it: there the
+ * point stays. The ends stay too, so the line still starts and ends at the
+ * trip's ends.
+ */
+export function smoothPath(path: LngLat[]): LngLat[] {
+  if (path.length <= 2) return path;
+  // Distances are straight-line from the point, not along the path: along a
+  // wobbling path every wobble adds length, and the window would shrink.
+  const reach = (line: LngLat[], i: number, step: 1 | -1, m: number) => {
+    let j = i;
+    while (j + step >= 0 && j + step < line.length && metres(line[i]!, line[j]!) < m) j += step;
+    return j;
+  };
+  const averaged = path.map((p, i) => {
+    if (i === 0 || i === path.length - 1) return p;
+    const lo = reach(path, i, -1, SMOOTH_M);
+    const hi = reach(path, i, 1, SMOOTH_M);
+    let x = 0;
+    let y = 0;
+    for (let j = lo; j <= hi; j++) { x += path[j]![0]; y += path[j]![1]; }
+    return [x / (hi - lo + 1), y / (hi - lo + 1)] as LngLat;
+  });
+  // Corners are read off the averaged line, where a wobble no longer looks
+  // like a turn; the points near one keep their place, uncut.
+  const corner = averaged.map((p, i) => {
+    const a = averaged[reach(averaged, i, -1, CORNER_SPAN_M)]!;
+    const b = averaged[reach(averaged, i, 1, CORNER_SPAN_M)]!;
+    return a !== p && b !== p && turn(a, p, b) > CORNER_DEG;
+  });
+  return path.map((p, i) => {
+    const lo = reach(path, i, -1, SMOOTH_M);
+    const hi = reach(path, i, 1, SMOOTH_M);
+    for (let j = lo; j <= hi; j++) if (corner[j]) return p;
+    return averaged[i]!;
+  });
+}
+
+/** A step back this short is GPS wander where the bus stood, not the road. */
+const SPIKE_M = 2 * PIECE_M;
+/** Turned this far, the path doubles back; a street corner turns far less. */
+const DOUBLE_BACK_DEG = 150;
+
+/**
+ * Drops points the path steps back from straight away: a short leg out and
+ * the next one doubling back. Where the bus waits at a stop, its fixes spread
+ * over a few pieces in no order, and drawn one per piece they zigzag on the
+ * spot. A real turnaround is longer than SPIKE_M each way and stays.
+ */
+function withoutSpikes(path: LngLat[]): LngLat[] {
+  const out: LngLat[] = [];
+  for (let i = 0; i < path.length; i++) {
+    const p = path[i]!;
+    const prev = out[out.length - 1];
+    const next = path[i + 1];
+    if (prev && next && metres(prev, p) < SPIKE_M && metres(p, next) < SPIKE_M && turn(prev, p, next) > DOUBLE_BACK_DEG) continue;
+    out.push(p);
+  }
+  return out;
+}
 
 /**
  * Today's solid line, drawn along the usual path wherever the bus is on it.
@@ -237,15 +475,35 @@ export function combineTraces(traces: LngLat[][]): LngLat[] {
  * apart, so joined up as they come they zigzag across kerbs and cut every
  * corner through the gardens. The usual path is the road as earlier trips
  * pooled it (combineTraces), so each fix is placed on it instead, the path's
- * own corners filling in between one fix and the next. A fix off the path (a
- * detour) is drawn where it was reported. The line still ends at the newest
- * fix, which is where the marker and the dashed road ahead start.
+ * own corners filling in between one fix and the next. One or two fixes off
+ * the path in a row are GPS noise (a school's bus loop scatters a few across
+ * the campus): the line keeps to the path through them, to the next fix on
+ * it. DETOUR_FIXES or more in a row are a detour, drawn where they were
+ * reported. The line still ends at the newest fix, which is where the marker
+ * and the dashed road ahead start.
  *
- * Fixes are placed in order and only forward, as in combineTraces, so a
- * street driven twice keeps both passes, and GPS wander while the bus stands
- * still never draws it backing up.
+ * Fixes are placed in order and only forward, as in combineTraces, from
+ * where the trip joins the path and on the pass heading the way the bus came,
+ * so a street driven twice keeps both passes, and GPS wander while the bus
+ * stands still never draws it backing up.
  */
+/**
+ * This many fixes in a row off the usual path are a detour; fewer are GPS
+ * noise. Fixes come 10 to 30 s apart, so three in a row is 30 s to a minute and
+ * a half off the road, longer than a stray reading lasts and as short as a real
+ * turn down another street.
+ */
+export const DETOUR_FIXES = 3;
+
 export function alongUsualPath(trace: LngLat[], usual: LngLat[] | null): LngLat[] {
+  // With no usual path to follow (the first trips of a route), today's own
+  // fixes are the line, and they wander as much: smoothed like the usual
+  // path is (#1510). On the usual path the line is that path, already smooth.
+  if (!usual || usual.length < 2) return smoothPath(trace);
+  return onUsualPath(trace, usual);
+}
+
+function onUsualPath(trace: LngLat[], usual: LngLat[] | null): LngLat[] {
   if (!usual || usual.length < 2 || trace.length < 2) return trace;
   const cum = [0];
   for (let i = 1; i < usual.length; i++) cum.push(cum[i - 1]! + metres(usual[i - 1]!, usual[i]!));
@@ -260,16 +518,27 @@ export function alongUsualPath(trace: LngLat[], usual: LngLat[] | null): LngLat[
   // Where the line last met the path; null while it is off it.
   let last: Placed | null = null;
   // Where to search from, kept through a detour so the bus rejoins further on.
-  let from: number | null = null;
-  for (const p of trace) {
-    const placed: Placed | null = from === null
-      ? place(usual, cum, p, 0, Infinity)
-      : place(usual, cum, p, from, last ? SEARCH_AHEAD_M : Infinity);
+  // Fixes before the trace joins the path are off it, wherever they lie.
+  const join = joinAt(usual, cum, trace);
+  let from = join?.seg ?? 0;
+  // The fixes off the path since the last one on it.
+  let off: LngLat[] = [];
+  for (const [i, p] of trace.entries()) {
+    const placed: Placed | null = !join || i < join.fix
+      ? null
+      // The joining fix on the pass it joins; after a detour, anywhere further on.
+      : i === join.fix ? place(usual, cum, p, from, 0)
+        : place(usual, cum, p, from, last ? SEARCH_AHEAD_M : Infinity, cameAt(trace, i));
     if (!placed || placed.m > OFF_REFERENCE_M) {
-      out.push(p);
-      last = null;
+      off.push(p);
+      // Held back until there are enough to be a detour, then drawn as reported.
+      if (off.length >= DETOUR_FIXES) {
+        out.push(...(off.length === DETOUR_FIXES ? off : [p]));
+        last = null;
+      }
       continue;
     }
+    off = [];
     if (last && placed.along <= last.along) continue;
     // Following the path from the last place: its corners, then this fix's place.
     if (last) for (let i = last.seg + 1; i <= placed.seg; i++) out.push(usual[i]!);

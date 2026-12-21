@@ -5,7 +5,7 @@ import { useFetchOnMount } from './useFetchOnMount';
 import { useVisibilityPolling } from './useVisibilityPolling';
 import { useNow } from './useNow';
 import type { StopTiming } from '@/lib/services/bus-eta';
-import type { LiveTrackVehicle } from '@/lib/db/schema';
+import type { LiveTrackPublicVehicle } from '@/lib/db/schema';
 import { LOST_MS } from '@/lib/map/busTween';
 import { checkFixes } from '@/lib/map/busFixCheck';
 import {
@@ -31,7 +31,8 @@ export interface LiveTrack {
   direction: 'AM' | 'PM' | null;
   label: string | null;
   status: string | null;
-  vehicle: LiveTrackVehicle | null;
+  /** Only what the card shows; the driver comes as driverLabel (#1224). */
+  vehicle: LiveTrackPublicVehicle | null;
   /** The driver as the family chose to show them, else as reported. */
   driverLabel: string | null;
   progress: { lastVisitedStop: number; totalStops: number } | null;
@@ -69,6 +70,12 @@ interface LiveResponse {
 const LIVE_POLL_MS = 5_000;
 /** And this often otherwise, to notice a trip starting. */
 const IDLE_POLL_MS = 60_000;
+/**
+ * After a failed request, try again this soon. A phone's first request on
+ * waking often fails before its network is back; waiting the idle minute
+ * then left the card without the bus for most of a glance at it.
+ */
+export const RETRY_POLL_MS = 5_000;
 
 /** A track is live until it reports completed, or goes quiet for too long. */
 export function isTrackLive(track: Pick<LiveTrack, 'status' | 'lastFixAt'>, now: number): boolean {
@@ -135,6 +142,8 @@ export function useBusLive(enabled: boolean) {
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   // Null until the first load says, so nothing guesses in the meantime.
   const [provider, setProvider] = useState<boolean | null>(null);
+  // Whether the last request failed, so the next one comes soon.
+  const [failed, setFailed] = useState(false);
   const cursorRef = useRef<string | null>(null);
   const tracksRef = useRef<LiveTrack[]>([]);
 
@@ -148,6 +157,7 @@ export function useBusLive(enabled: boolean) {
       if (!res?.ok) {
         // Without an answer, decide as before there was a provider.
         setProvider((p) => p ?? false);
+        setFailed(true);
         return;
       }
       const data: LiveResponse = await res.json();
@@ -166,8 +176,10 @@ export function useBusLive(enabled: boolean) {
       setCamera(data.camera ?? DEFAULT_BUS_MAP_CAMERA);
       setClockOffsetMs(new Date(data.serverTime).getTime() - Date.now());
       if (data.provider !== undefined) setProvider(data.provider);
+      setFailed(false);
     } catch {
-      // Keep what is shown; the next poll tries again.
+      // Keep what is shown; the next poll, soon, tries again.
+      setFailed(true);
     }
   }, [enabled]);
 
@@ -177,7 +189,8 @@ export function useBusLive(enabled: boolean) {
   // response, and their fixes go with them since nothing merges into them.
   const now = useNow();
   const anyLive = tracks.some((t) => isTrackLive(t, now.getTime() + clockOffsetMs));
-  useVisibilityPolling(fetchLive, enabled ? (anyLive ? LIVE_POLL_MS : IDLE_POLL_MS) : 0);
+  const pollMs = anyLive ? LIVE_POLL_MS : failed ? RETRY_POLL_MS : IDLE_POLL_MS;
+  useVisibilityPolling(fetchLive, enabled ? pollMs : 0);
 
   return { tracks, speedUnit, clockOffsetMs, mapStyle, camera, provider };
 }

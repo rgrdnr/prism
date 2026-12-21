@@ -14,10 +14,11 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { INVALID, badFilter, idFilter } from '@/lib/cache/listFilters';
 import { requireAuth, requireRole, getDisplayAuth } from '@/lib/auth';
 import { db } from '@/lib/db/client';
 import { chores, users, choreCompletions, pets } from '@/lib/db/schema';
-import { eq, and, asc, desc, isNull, isNotNull, or, lte, gte, lt, count } from 'drizzle-orm';
+import { eq, and, asc, desc, inArray, isNull, isNotNull, or, lte, gte, lt, count } from 'drizzle-orm';
 import { createChoreSchema, validateRequest } from '@/lib/validations';
 import { applyReminderRules } from '@/lib/utils/reminders';
 import { getCached } from '@/lib/cache/redis';
@@ -40,7 +41,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const { searchParams } = new URL(request.url);
-    const assignedTo = searchParams.get('assignedTo');
+    // Checked before it reaches the cache key (#1535).
+    const assignedTo = idFilter(searchParams.get('assignedTo'));
+    if (assignedTo === INVALID) return badFilter('assignedTo');
     const enabledOnly = searchParams.get('enabled') !== 'false';
     // When true, return future-dated chores too (calendar overlay needs them
     // so a chore dragged onto a date later this month doesn't disappear).
@@ -102,6 +105,7 @@ export async function GET(request: NextRequest) {
           lastCompleted: chores.lastCompleted,
           nextDue: chores.nextDue,
           nextDueTime: chores.nextDueTime,
+          roundDue: chores.roundDue,
           timesPerDay: chores.timesPerDay,
           kind: chores.kind,
           petId: chores.petId,
@@ -163,9 +167,33 @@ export async function GET(request: NextRequest) {
         .groupBy(choreCompletions.choreId);
       const doneToday = new Map(ticks.map((t) => [t.choreId, Number(t.n)]));
 
+      // A chore for a pet (#856): today's ticks with who and when, approved or
+      // waiting, so the house can see the dog was fed at 7:40 and not feed it again.
+      const petChoreIds = filteredResults.filter((r) => r.petId).map((r) => r.id);
+      const petTicks = petChoreIds.length === 0 ? [] : await db
+        .select({ choreId: choreCompletions.choreId, at: choreCompletions.completedAt, name: users.name, color: users.color })
+        .from(choreCompletions)
+        .innerJoin(users, eq(choreCompletions.completedBy, users.id))
+        .where(and(
+          inArray(choreCompletions.choreId, petChoreIds),
+          gte(choreCompletions.completedAt, start),
+          lt(choreCompletions.completedAt, end),
+        ))
+        .orderBy(asc(choreCompletions.completedAt));
+      const ticksByChore = new Map<string, Array<{ at: string; by: { name: string; color: string } }>>();
+      for (const k of petTicks) {
+        ticksByChore.set(k.choreId, [...(ticksByChore.get(k.choreId) ?? []), { at: k.at.toISOString(), by: { name: k.name, color: k.color } }]);
+      }
+
       const formattedChores = filteredResults.map(row => {
         const pendingCompletion = pendingMap.get(row.id);
-        return { ...formatChoreRow(row, pendingCompletion), doneToday: doneToday.get(row.id) ?? 0 };
+        return {
+          ...formatChoreRow(row, pendingCompletion),
+          // The round's normal day while it is postponed (#1185).
+          ...(row.roundDue ? { roundDue: row.roundDue } : {}),
+          doneToday: doneToday.get(row.id) ?? 0,
+          ...(row.petId ? { todayTicks: ticksByChore.get(row.id) ?? [] } : {}),
+        };
       });
 
       return { chores: formattedChores };
@@ -201,7 +229,7 @@ export async function POST(request: NextRequest) {
   const auth = await requireAuth();
   if (auth instanceof NextResponse) return auth;
 
-  const roleCheck = requireRole(auth, 'canManageChores');
+  const roleCheck = requireRole(auth, 'canAssignChores');
   if (roleCheck) return roleCheck;
 
   const { rateLimitGuard } = await import('@/lib/cache/rateLimit');

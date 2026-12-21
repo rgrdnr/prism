@@ -64,8 +64,15 @@ jest.mock('bcryptjs', () => ({
   compare: jest.fn().mockResolvedValue(true),
 }));
 
-jest.mock('@/lib/setup', () => ({
+// The Settings PIN gate has its own tests (settingsGate.test.ts).
+jest.mock('@/lib/auth/settingsAuth', () => ({ requireSettingsPin: async () => null }));
+jest.mock('@/lib/setup', () => ({ setupWindowOpen: async () => !(await jest.requireMock('@/lib/setup').isSetupComplete()), 
   isSetupComplete: jest.fn(),
+}));
+
+const mockEndAll = jest.fn();
+jest.mock('@/lib/auth/session', () => ({
+  invalidateAllUserSessions: (...a: unknown[]) => mockEndAll(...a),
 }));
 
 import { DELETE } from '../[id]/route';
@@ -105,6 +112,8 @@ describe('DELETE /api/family/[id]', () => {
 
     expect(res.status).toBe(200);
     expect(data.success).toBe(true);
+    // #1221: the removed member's devices are signed out.
+    expect(mockEndAll).toHaveBeenCalledWith('child-1');
   });
 
   it('deletes a parent when other parents remain', async () => {
@@ -156,6 +165,7 @@ describe('DELETE /api/family/[id]', () => {
 
     expect(res.status).toBe(400);
     expect(data.error).toContain('Cannot delete the last parent');
+    expect(mockEndAll).not.toHaveBeenCalled();
   });
 
   it('returns 404 when member does not exist', async () => {

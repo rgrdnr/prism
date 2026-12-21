@@ -70,7 +70,7 @@ One material everywhere. Only the fill changes.
 | Padding | 24px (`--ds-card-pad`) |
 | Gap between cards | 16px (`--ds-card-gap`) |
 | Border | 1px in the border colour, no shadow |
-| Over a photo | the card colour at 65% in light, 40% in dark (`--ds-glass-alpha`), with a 24px blur |
+| Over a photo | water, not glass: a warm near-black tint as thin as the photo allows (`--ds-water-alpha`, 0.12 to 0.60), with a 10px blur. See Water below. `--ds-glass-alpha` (the card colour at 65% in light, 40% in dark) is for glass with no photo behind it |
 
 - Glass keeps the card's own colour, so a light theme gets light glass and a
   dark theme dark glass. Dark glass is thinner and shows more of the photo:
@@ -91,8 +91,8 @@ as water, and the clock and weather corner tiles have no card at all.
 - One ink on a photo: warm near-white (247 242 234). No dark or coloured text
   over a photo.
 - A water card is a warm near-black tint (24 21 17) with a 10px blur and a faint
-  edge. Its thickness (`--ds-water-alpha`, 0.18 to 0.60) is solved per photo so
-  the ink reaches 4.8:1 over the brightest part of it (`src/lib/design/water.ts`,
+  edge. Its thickness (`--ds-water-alpha`, 0.12 to 0.60) is solved per photo so
+  the ink reaches 4.5:1 over the brightest part of it (`src/lib/design/water.ts`,
   checked). Until the photo is read it is 0.60.
 - The corner tiles sit straight on the photo, over a shade drawn only under the
   two top corners and the bottom, each as dark as that part needs for 4.5:1, up
@@ -128,6 +128,11 @@ nothing moves when it comes and goes.
   layout, Reload, the performance badge, Babysitter and Away modes, Screensaver.
 - No page can be lost: `dockLayout` puts each visible page on the dock or in
   More, never both (checked).
+- Until the household chooses, the dock is the default six, topped up when one
+  is hidden. Once it chooses, the dock is Home and exactly the ticked pages
+  that are switched on, however few; a switched-off page does not hold a place
+  (#1173). A change in Settings reaches the dock on the same screen at once
+  (#1172).
 
 ## Rows and person marks (#932)
 
@@ -149,6 +154,9 @@ the text in the normal text colour (#801).
   `color-mix(in srgb, <colour> var(--ds-event-tint), hsl(var(--card)))`.
 - Never white text on a saturated block. Normal text on every preset member
   colour's tint reaches 4.5:1 in both modes (checked).
+- On a see-through card (Glass, Frosted or None) the event has no ground of
+  its own (`--ds-event-ground: transparent`): it is only the tint, so it fades
+  with the card (#1442). On Glass it still reaches 4.5:1 (checked).
 - A rounded end means the event starts or ends that day; a chevron means it
   continues. That is meaning, keep it.
 

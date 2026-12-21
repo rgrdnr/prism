@@ -13,12 +13,12 @@ import { formatDisplayTime, toDisplayDate } from '@/lib/utils/timeFormat';
 import { useNow } from '@/lib/hooks/useNow';
 import type { CalendarEvent } from '@/types/calendar';
 import type { WidgetConfig } from '@/lib/hooks/useLayouts';
-import type { BirthdayLike, ChoreLike } from '@/lib/today/quietLines';
+import type { BirthdayLike, ChoreLike, TaskLike } from '@/lib/today/quietLines';
 import { formatTemp, type WeatherData } from '@/components/widgets/WeatherWidget';
 import { ComingDays } from './ComingDays';
 import { QuietLines } from './QuietLines';
 import { TodayList } from './TodayList';
-import { isPartShown } from './TodayScene';
+import { isPartShown, shoppingListId } from './TodayScene';
 
 export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
   parts: WidgetConfig[];
@@ -27,9 +27,11 @@ export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
   onOpenEvent: (event: CalendarEvent) => void;
   household: {
     chores: ChoreLike[];
+    tasks?: TaskLike[];
     lists: Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>;
     birthdays: BirthdayLike[];
     onTickChore?: (choreId: string) => void;
+    onTickTask?: (taskId: string) => void;
     onAddShopping?: () => void;
   };
 }) {
@@ -43,7 +45,7 @@ export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
 
   return (
     // Exactly one screen when it fits (#1034): the notch area is part of the
-    // screen, and the page does not bounce when there is nothing below.
+    // screen, so a drag only springs back when there is nothing below.
     // Positioned, so it paints above the wallpaper's fixed photo and shade
     // layers. Left in the normal flow it painted under them: the time, the
     // temperature and the list sat behind the photo's tint, and only parts
@@ -82,9 +84,12 @@ export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
           onPaper
           chores={isPartShown(parts, 'chores') ? household.chores : []}
           lists={isPartShown(parts, 'shopping') ? household.lists : []}
+          listId={shoppingListId(parts)}
           birthdays={isPartShown(parts, 'birthdays') ? household.birthdays : []}
           now={now}
           onTickChore={household.onTickChore}
+          tasks={isPartShown(parts, 'tasks') ? household.tasks : []}
+          onTickTask={household.onTickTask}
           onAddShopping={household.onAddShopping}
         />
       </section>

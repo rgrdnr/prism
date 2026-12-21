@@ -25,8 +25,36 @@ permissions:
   contents: read
 
 jobs:
+  # A push to master that is the merge commit of a pull request whose head
+  # already had this exact tree was tested by that pull request's run. Running
+  # every job again on the same files proved nothing new, so it is skipped.
+  # Pull request runs, squash merges and merges that changed the tree run in
+  # full. Not a required check: branch protection looks at pull request runs.
+  same-tree:
+    name: Skip a merge commit already tested
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          skip=false
+          if [ "${{ github.event_name }}" = "push" ] && git rev-parse -q --verify HEAD^2 > /dev/null; then
+            if [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ]; then
+              skip=true
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "Skip (merge commit with the pull request's tree): $skip"
+
   typecheck-lint:
     name: Type-check & lint
+    needs: same-tree
+    if: needs.same-tree.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -53,23 +81,15 @@ jobs:
         run: bash scripts/check-ha-image.sh
 
       # Syntax-check JS that doesn't flow through the TS/Next.js pipeline.
-      # Caught nothing today, but had this been in place yesterday it would
-      # have caught the duplicate `const windowUniques` in traffic/index.html
-      # before merging — the bug that left the live page stuck on "Loading…"
-      # for ~12 hours (PR #88).
-      - name: Syntax check (standalone JS + inline HTML scripts)
+      - name: Syntax check (standalone JS)
         run: |
-          # Standalone scripts under scripts/
           find scripts -maxdepth 2 -type f \( -name '*.js' -o -name '*.mjs' \) \
-            -not -name 'check-inline-js.sh' \
             -print0 | xargs -0 -n1 node --check
-          # Inline <script> blocks in static HTML
-          bash scripts/check-inline-js.sh \
-            traffic/index.html \
-            docs/traffic/index.html
 
   unit:
     name: Unit tests (jest)
+    needs: same-tree
+    if: needs.same-tree.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -91,7 +111,7 @@ jobs:
 
       # Integration tests (src/lib/db/__tests__/integration.test.ts) require
       # a real Postgres + seeded schema. They self-skip when E2E_HAS_TEST_DB
-      # is not '1' (this job doesn't set it), so a plain jest run is enough.
+      # is not '1' (this job doesn't set it); the E2E modality job runs them.
       #
       # Once per time zone (see scripts/test-tz.sh for the list). The runner is
       # UTC, and a date bug that only shows away from UTC passed here every
@@ -101,6 +121,8 @@ jobs:
 
   mcp:
     name: MCP server (build + smoke)
+    needs: same-tree
+    if: needs.same-tree.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -138,6 +160,8 @@ jobs:
 
   migration-replay:
     name: Migration replay (modality TODO #3)
+    needs: same-tree
+    if: needs.same-tree.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -156,6 +180,8 @@ jobs:
 
   playwright-image:
     name: Resolve Playwright image tag
+    needs: same-tree
+    if: needs.same-tree.outputs.skip != 'true'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -174,6 +200,43 @@ jobs:
           echo "tag=v${version}-jammy" >> "$GITHUB_OUTPUT"
           echo "Playwright image: mcr.microsoft.com/playwright:v${version}-jammy"
 
+  # The app is built once here and every browser job downloads the result,
+  # instead of each of the four building the same tree. The build reads no
+  # database or secrets; the browser jobs run `next start` on it.
+  build:
+    name: Build app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: same-tree
+    if: needs.same-tree.outputs.skip != 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - run: npm ci
+
+      - run: npm run build
+
+      # include-hidden-files: `.next` starts with a dot, and upload-artifact
+      # leaves hidden paths out by default. The webpack cache is not needed
+      # to serve the build. public/twemoji/ is copied in by the build and is
+      # not in git, so it travels too; with two roots the artifact is rooted
+      # at the repo, so the browser jobs download it to `.`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: next-build
+          path: |
+            .next/
+            !.next/cache/
+            public/twemoji/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
   e2e-modality:
     name: E2E modality suite (reverse-proxy)
     runs-on: ubuntu-latest
@@ -181,7 +244,7 @@ jobs:
     # retries of a flaky test they now run past 20 minutes and the job was
     # cancelled mid-suite with nothing failing.
     timeout-minutes: 35
-    needs: playwright-image
+    needs: [playwright-image, build]
 
     # Use the official Playwright container so Chromium is preinstalled.
     # Previously the job downloaded Chromium from cdn.playwright.dev at
@@ -257,6 +320,15 @@ jobs:
       - name: Seed database
         run: npm run db:seed
 
+      # The browser tests run against a production build (`next start`), not
+      # a dev server that compiles each page on first request (see
+      # src/lib/testing/e2eServer.ts). The build job made it once for all.
+      - name: Download build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: next-build
+          path: .
+
       - name: Run e2e modality suite
         run: npx playwright test e2e/reverse-proxy.spec.ts e2e/mobile-pwa-settings.spec.ts e2e/display-registry.spec.ts --reporter=list
 
@@ -264,7 +336,7 @@ jobs:
       # rendered box in the wrong place, which no unit test can see. The classes
       # and props were correct each time.
       - name: Run calendar geometry suite
-        # The dev server this starts runs in Tokyo, the chromium-chicago
+        # The server this starts runs in Tokyo, the chromium-chicago
         # project's browser in Chicago, and the default project's browser
         # follows TZ, so a date passed between them in the wrong form shows.
         env:
@@ -276,6 +348,18 @@ jobs:
       - name: Run screensaver geometry suite
         run: npx playwright test e2e/screensaver-geometry.spec.ts --reporter=list
 
+      # The database integration suite (src/lib/db/__tests__/integration.test.ts)
+      # needs a real Postgres and Redis, which only this job has. It deletes
+      # every user, so it gets a database of its own, built the same way.
+      - name: Run database integration suite
+        env:
+          TEST_DATABASE_URL: postgresql://prism@postgres:5432/prism_test
+        run: |
+          psql -h postgres -U prism -d prism -v ON_ERROR_STOP=1 -c 'CREATE DATABASE prism_test'
+          psql -h postgres -U prism -d prism_test -v ON_ERROR_STOP=1 -q -f src/lib/db/init/02-schema.sql
+          DATABASE_URL="$TEST_DATABASE_URL" node scripts/migrate.js
+          npx jest src/lib/db/__tests__/integration.test.ts --ci
+
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -284,11 +368,113 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
+  # Every other browser spec (#1420): all of e2e/*.spec.ts except the ones
+  # e2e/NOT_IN_CI.md names, which are run by the steps above, by the visual
+  # regression job, or are left out with a reason. A new spec runs here
+  # without touching this file. Split in two so neither half runs much past
+  # 15 minutes; each half starts its own dev server.
+  e2e-pages:
+    name: E2E pages (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [playwright-image, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+
+    # See e2e-modality for why we run inside the Playwright image.
+    container:
+      image: mcr.microsoft.com/playwright:${{ needs.playwright-image.outputs.tag }}
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: prism
+          # No password: a credential in a connection URL is a secret-scanner
+          # finding, and every edit to this file would add a new copy of it.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: prism
+        options: >-
+          --health-cmd "pg_isready -U prism"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://prism@postgres:5432/prism
+      REDIS_URL: redis://redis:6379
+      PORT: '3000'
+      APP_URL: http://localhost:3000
+      SESSION_SECRET: ci_test_session_secret_padding32
+      PIN_ENCRYPTION_KEY: ci_test_pin_encryption_key_pad32
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      E2E_HAS_TEST_DB: '1'
+      E2E_PIN: '1234'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - run: npm ci
+
+      # Several specs reset the test Redis between tests, so redis-cli too.
+      - name: Install psql + redis-cli (not bundled in Playwright image)
+        run: rm -f /etc/apt/sources.list.d/nodesource* && apt-get update && apt-get install -y --no-install-recommends postgresql-client redis-tools
+
+      - name: Apply base schema
+        run: psql -h postgres -U prism -d prism -v ON_ERROR_STOP=1 -f src/lib/db/init/02-schema.sql
+
+      - name: Apply migrations
+        run: node scripts/migrate.js
+
+      - name: Seed database
+        run: npm run db:seed
+
+      # The browser tests run against a production build (`next start`), not
+      # a dev server that compiles each page on first request (see
+      # src/lib/testing/e2eServer.ts). The build job made it once for all.
+      - name: Download build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: next-build
+          path: .
+
+      - name: Run browser specs (shard ${{ matrix.shard }} of 2)
+        run: |
+          specs=""
+          for f in e2e/*.spec.ts; do
+            grep -qF "\`$(basename "$f")\`" e2e/NOT_IN_CI.md || specs="$specs $f"
+          done
+          echo "Specs:$specs"
+          npx playwright test $specs --shard=${{ matrix.shard }}/2 --reporter=list,html
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: playwright-report-pages-${{ matrix.shard }}
+          path: playwright-report/
+          retention-days: 7
+
   visual-regression:
     name: Visual regression (modality TODO #2)
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs: playwright-image
+    needs: [playwright-image, build]
 
     # See e2e-modality for why we run inside the Playwright image.
     container:
@@ -360,6 +546,15 @@ jobs:
 
       - name: Seed database
         run: npm run db:seed
+
+      # The browser tests run against a production build (`next start`), not
+      # a dev server that compiles each page on first request (see
+      # src/lib/testing/e2eServer.ts). The build job made it once for all.
+      - name: Download build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: next-build
+          path: .
 
       # Detect whether Linux baselines have been captured yet. Until they
       # are, the compare run would fail every push because Playwright reports

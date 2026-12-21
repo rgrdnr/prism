@@ -14,19 +14,16 @@
  * UnsafeUrlError on rejection.
  *
  * Caveats:
- * - This validates the *hostname literal* in the URL. A DNS rebinding
- *   attacker can return a public address at validation time and a
- *   private address at fetch time. Defense for that is calling fetch
- *   with the resolved IP (e.g. dns.lookup the host, validate the IP,
- *   then fetch using that IP with a Host header). We do not implement
- *   that here because the practical threat model for a self-hosted
- *   family dashboard does not justify the complexity. If this file
- *   ever guards a route reachable by anonymous internet callers, add
- *   the resolve-then-fetch step.
+ * - validatePublicUrl checks the *hostname literal* only. safeFetch also
+ *   resolves the name, checks every address, and then connects to one of
+ *   those addresses (pinnedFetch), so a name server cannot answer the
+ *   check with one address and the connection with another (#1530).
  * - In NODE_ENV !== 'production' we allow localhost / 127.0.0.1 so
  *   developer flows that point at a local Immich or local iCal feed
  *   still work. Production builds reject those.
  */
+
+import { pinnedFetch } from './pinnedFetch';
 
 export class UnsafeUrlError extends Error {
   constructor(message: string) {
@@ -97,6 +94,30 @@ function isLocalhostName(host: string): boolean {
 /** Strip surrounding brackets from a bracketed IPv6 literal. */
 function unbracket(host: string): string {
   return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+/**
+ * True if `host` is an IP literal in a range a home network uses: RFC1918
+ * (10/8, 172.16/12, 192.168/16), carrier-grade NAT 100.64.0.0/10 (what mesh
+ * VPNs hand out), or IPv6 unique local fc00::/7. Loopback,
+ * 0.0.0.0, link-local (and with it the cloud metadata address) and the other
+ * reserved ranges are not in this set, so they stay refused when a caller
+ * opts in with allowHomeNetwork.
+ */
+function isHomeNetworkAddress(host: string): boolean {
+  const lower = unbracket(host).toLowerCase();
+  const m = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return (
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return /^f[cd][0-9a-f]{2}:/.test(lower);
 }
 
 /**
@@ -174,6 +195,14 @@ export interface ValidatePublicUrlOptions {
    * CIDR ranges; a matching host bypasses the private-range checks below.
    */
   allowedInternalHosts?: string[];
+  /**
+   * Also accept home-network addresses (RFC1918, 100.64.0.0/10, IPv6 unique
+   * local), as a literal, as what a hostname resolves to, and on every
+   * redirect hop. Loopback, 0.0.0.0, link-local and the other reserved ranges
+   * are still refused. safeFetch then follows a redirect only on the same host. For an integration whose server normally sits on the
+   * household network and that a parent adds by hand. Default false.
+   */
+  allowHomeNetwork?: boolean;
 }
 
 /**
@@ -185,7 +214,9 @@ export interface ValidatePublicUrlOptions {
  * link-local, cloud metadata IP, IPv6 loopback / ULA / link-local.
  * In non-production, localhost and 127.x are permitted to keep dev
  * flows working. Hosts on PRISM_ALLOWED_INTERNAL_HOSTS are always
- * permitted (how a LAN self-hosted integration is allowed).
+ * permitted (how a LAN self-hosted integration is allowed). With
+ * allowHomeNetwork, RFC1918, 100.64.0.0/10 and IPv6 unique-local
+ * addresses are permitted as well.
  */
 export function validatePublicUrl(
   rawUrl: string,
@@ -216,6 +247,10 @@ export function validatePublicUrl(
   // (protocol is still enforced above). This is how self-hosted integrations
   // on a LAN — Tandoor, Nextcloud/CalDAV, Immich — are permitted in production.
   if (hostAllowed(host, allowlist)) return parsed;
+
+  // A caller that opted in accepts a home-network address. Anything else
+  // private falls through to the checks below and is refused as before.
+  if (options.allowHomeNetwork && isHomeNetworkAddress(host)) return parsed;
 
   // IPv6 literals come bracketed in URL.hostname on some runtimes and
   // unbracketed on others, so isPrivateIPv6 handles both shapes.
@@ -264,31 +299,33 @@ const dnsResolver: HostResolver = async (host) => {
  * operator allowlisted the host or that address (#809). The rebinding window
  * between this lookup and the fetch's own remains (see the note above).
  */
-async function assertResolvesPublic(url: URL, options: SafeFetchOptions): Promise<void> {
+async function assertResolvesPublic(url: URL, options: SafeFetchOptions): Promise<string[] | null> {
   const isProd = options.isProduction ?? process.env.NODE_ENV === 'production';
   // Live DNS only in a real production process; tests pass a resolver.
   const resolve = options.resolveHost ?? (process.env.NODE_ENV === 'production' ? dnsResolver : null);
-  if (!resolve) return;
+  if (!resolve) return null;
   const host = unbracket(url.hostname);
   const allowlist = options.allowedInternalHosts ?? parseAllowedInternalHosts(process.env.PRISM_ALLOWED_INTERNAL_HOSTS);
-  if (hostAllowed(host, allowlist)) return;
+  if (hostAllowed(host, allowlist)) return null;
   // An IP literal was already judged by validatePublicUrl.
-  if (/^[\d.]+$/.test(host) || host.includes(':')) return;
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return null;
   let addresses: string[];
   try {
     addresses = await resolve(host);
   } catch {
     // Not resolvable here: fetch looks it up itself and reports the failure.
     // What matters is refusing a name that resolves inward.
-    return;
+    return null;
   }
   for (const addr of addresses) {
     if (hostAllowed(addr, allowlist)) continue;
+    if (options.allowHomeNetwork && isHomeNetworkAddress(addr)) continue;
     const loopbackInDev = !isProd && (/^127\./.test(addr) || addr === '::1');
     if (!loopbackInDev && (isPrivateIPv4(addr) || isPrivateIPv6(addr))) {
       throw new UnsafeUrlError(blockedMessage(host));
     }
   }
+  return addresses.length > 0 ? addresses : null;
 }
 
 /**
@@ -299,6 +336,21 @@ async function assertResolvesPublic(url: URL, options: SafeFetchOptions): Promis
  */
 export async function assertPublicUrl(rawUrl: string, options: SafeFetchOptions = {}): Promise<void> {
   await assertResolvesPublic(validatePublicUrl(rawUrl, options), options);
+}
+
+/** Headers that carry credentials and must not cross to another origin. */
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie']);
+
+/**
+ * A copy of `headers` without Authorization and Cookie. Takes every shape
+ * RequestInit accepts: a Headers object, a plain object, or [name, value]
+ * pairs.
+ */
+function withoutCredentials(headers: HeadersInit | undefined): HeadersInit | undefined {
+  if (!headers) return headers;
+  const out = new Headers(headers);
+  for (const name of CREDENTIAL_HEADERS) out.delete(name);
+  return out;
 }
 
 // 3xx statuses that carry a Location we would otherwise auto-follow.
@@ -313,13 +365,16 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * slips past the guard and the internal target is fetched. safeFetch closes
  * that: it validates the initial URL, fetches with `redirect: 'manual'`, and
  * re-runs validatePublicUrl() on the Location of every hop before following
- * it. Cross-host or private redirect targets throw UnsafeUrlError.
+ * it. A redirect to a private address throws UnsafeUrlError. A redirect to
+ * another public origin is followed, but without the Authorization and
+ * Cookie headers, as the platform does, so a token or password never goes
+ * to a host it was not meant for.
  *
  * Per-hop method handling mirrors the fetch spec: 303 (and 301/302 on a
  * non-GET/HEAD request) downgrade to GET and drop the body; 307/308 preserve
- * both. The DNS-rebinding caveat documented on validatePublicUrl() still
- * applies to the gap between our lookup and fetch's own, but each hop's
- * hostname is also resolved and refused if it points at a private address.
+ * both. The DNS-rebinding gap between a check and the connection
+ * no longer applies: each hop's hostname is resolved, refused if it points
+ * at a private address, and the connection goes to an address it checked.
  */
 export async function safeFetch(
   rawUrl: string,
@@ -327,13 +382,18 @@ export async function safeFetch(
   options: SafeFetchOptions = {},
 ): Promise<Response> {
   const maxRedirects = options.maxRedirects ?? 5;
-  let currentUrl = validatePublicUrl(rawUrl, options).toString();
+  const first = validatePublicUrl(rawUrl, options);
+  const firstHost = first.hostname;
+  let currentUrl = first.toString();
   let method = init.method ?? 'GET';
   let body = init.body;
+  let headers = init.headers;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    await assertResolvesPublic(new URL(currentUrl), options);
-    const res = await fetch(currentUrl, { ...init, method, body, redirect: 'manual' });
+    const checked = await assertResolvesPublic(new URL(currentUrl), options);
+    const hopInit: RequestInit = { ...init, method, body, headers, redirect: 'manual' };
+    // Connect to an address just checked, not to a fresh lookup (#1530).
+    const res = checked ? await pinnedFetch(currentUrl, hopInit, checked) : await fetch(currentUrl, hopInit);
 
     if (!REDIRECT_STATUSES.has(res.status)) return res;
 
@@ -344,7 +404,14 @@ export async function safeFetch(
     // Resolve relative Locations against the current URL, then re-validate
     // the absolute target before the next hop touches the network.
     const next = new URL(location, currentUrl);
+    // A home-network server is trusted as the one host a parent typed in, not
+    // as a way into the rest of the network: its redirects stay on that host.
+    if (options.allowHomeNetwork && next.hostname !== firstHost) {
+      throw new UnsafeUrlError(`Redirect to another host (${next.hostname}) refused; it must stay on ${firstHost}`);
+    }
     validatePublicUrl(next.toString(), options);
+    // Credentials stay with the origin they were given for.
+    if (next.origin !== new URL(currentUrl).origin) headers = withoutCredentials(headers);
     currentUrl = next.toString();
 
     const downgradeToGet =
@@ -358,3 +425,13 @@ export async function safeFetch(
 
   throw new UnsafeUrlError(`Too many redirects (>${maxRedirects})`);
 }
+
+/**
+ * safeFetch in the shape of fetch, for a library that takes its own fetch
+ * (tsdav for CalDAV and CardDAV, #1530). Every request the library makes,
+ * including redirects and the hrefs a server hands back, gets the full check.
+ */
+export const safeLibraryFetch: typeof fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  return safeFetch(url, init ?? {});
+};
