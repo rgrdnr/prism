@@ -19,9 +19,11 @@
 
 const PLAYER_KEY = 'prism.dispatcharrPlayer';
 
-export type Player = 'vlc' | 'channels';
+// Fork: 'prism' plays the channel on Prism's own page (/tv/watch/[id]), which
+// also works on an iPad in Guided Access; it is the default.
+export type Player = 'prism' | 'vlc' | 'channels';
 
-export const PLAYER_LABELS: Record<Player, string> = { vlc: 'VLC', channels: 'Channels' };
+export const PLAYER_LABELS: Record<Player, string> = { prism: 'In Prism', vlc: 'VLC', channels: 'Channels' };
 
 /** iPadOS reports as "MacIntel" but, unlike a real Mac, has touch support. */
 export function isIOS(): boolean {
@@ -33,17 +35,22 @@ export function isIOS(): boolean {
 }
 
 export function getPreferredPlayer(): Player {
-  if (typeof localStorage === 'undefined') return 'vlc';
-  return localStorage.getItem(PLAYER_KEY) === 'channels' ? 'channels' : 'vlc';
+  if (typeof localStorage === 'undefined') return 'prism';
+  const saved = localStorage.getItem(PLAYER_KEY);
+  return saved === 'channels' || saved === 'vlc' ? saved : 'prism';
 }
 
 export function setPreferredPlayer(player: Player): void {
   localStorage.setItem(PLAYER_KEY, player);
 }
 
-/** Builds a link that hands a channel off to the preferred player. */
-export function launchHref(watchUrl: string, channelName: string): string {
-  if (getPreferredPlayer() === 'channels') {
+/** Builds a link that opens a channel in the preferred player. */
+export function launchHref(watchUrl: string, channelName: string, favoriteId?: string): string {
+  const player = getPreferredPlayer();
+  if (player === 'prism' && favoriteId) {
+    return `/tv/watch/${encodeURIComponent(favoriteId)}`;
+  }
+  if (player === 'channels') {
     return `channels://play/channel/${encodeURIComponent(channelName)}`;
   }
   if (isIOS()) {

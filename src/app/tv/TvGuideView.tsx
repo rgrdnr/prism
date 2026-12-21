@@ -25,7 +25,7 @@ function ChannelCard({ channel, now }: { channel: GuideChannel; now: number }) {
 
   return (
     <a
-      href={channel.watchUrl ? launchHref(channel.watchUrl, channel.channelName) : undefined}
+      href={channel.watchUrl ? launchHref(channel.watchUrl, channel.channelName, channel.id) : undefined}
       aria-disabled={disabled}
       onClick={(e) => {
         if (disabled) e.preventDefault();

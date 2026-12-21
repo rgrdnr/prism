@@ -269,7 +269,8 @@ export function DispatcharrFavoritesSection() {
         <CardHeader>
           <CardTitle className="text-lg">Player</CardTitle>
           <CardDescription>
-            Which app tapping a favorite opens on this device. Channels only works for channels already
+            What tapping a favorite does on this device. In Prism plays the channel on a Prism page, which
+            also works on an iPad in Guided Access. Channels only works for channels already
             imported into a Channels DVR server (e.g. via M3U from this Dispatcharr instance), and only
             from iOS/tvOS — it has no desktop deep link.
           </CardDescription>

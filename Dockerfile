@@ -41,7 +41,8 @@ ENV PRISM_TELEMETRY_URL=${PRISM_TELEMETRY_URL}
 ARG PRISM_GIT_SHA=""
 ENV PRISM_GIT_SHA=${PRISM_GIT_SHA}
 
-RUN apk add --no-cache postgresql-client chromium nss freetype harfbuzz ca-certificates ttf-freefont
+# Fork: ffmpeg relays TV channels as HLS for in-app playback (src/lib/tv/hlsSessions.ts).
+RUN apk add --no-cache postgresql-client chromium nss freetype harfbuzz ca-certificates ttf-freefont ffmpeg
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs

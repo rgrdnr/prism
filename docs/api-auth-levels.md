@@ -18,7 +18,7 @@ The guard each API handler calls, read from the code.
 
 A handler that lists more than one level calls each guard on a different branch.
 
-230 routes, 351 handlers.
+231 routes, 352 handlers.
 
 | Route | Method | Level |
 |---|---|---|
@@ -335,6 +335,7 @@ A handler that lists more than one level calls each guard on a different branch.
 | `/api/travel/trips/[id]` | GET | Auth |
 | `/api/travel/trips/[id]` | PATCH | Auth |
 | `/api/travel/trips/[id]` | DELETE | Auth |
+| `/api/tv/stream/[id]/[file]` | GET | Display |
 | `/api/v1/voice/birthdays/upcoming` | GET | Auth |
 | `/api/v1/voice/bus/status` | GET | Auth |
 | `/api/v1/voice/calendar/today` | GET | Auth |

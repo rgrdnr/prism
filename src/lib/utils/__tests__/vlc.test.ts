@@ -61,6 +61,18 @@ describe('launchHref', () => {
     expect(launchHref(watchUrl, channelName)).toBe(`vlc://${watchUrl}`);
   });
 
+  it('opens the in-app player page for a favorite by default', () => {
+    expect(launchHref(watchUrl, channelName, 'b82cf8e1-c15d-4bfd-a1aa-36045a585056')).toBe(
+      '/tv/watch/b82cf8e1-c15d-4bfd-a1aa-36045a585056'
+    );
+  });
+
+  it('still hands off to VLC when VLC is chosen, even with a favorite id', () => {
+    setPreferredPlayer('vlc');
+    setNavigator({ userAgent: DESKTOP_MAC_UA, platform: 'MacIntel', maxTouchPoints: 0 });
+    expect(launchHref(watchUrl, channelName, 'b82cf8e1-c15d-4bfd-a1aa-36045a585056')).toBe(`vlc://${watchUrl}`);
+  });
+
   it('uses a channels:// deep link by channel name when Channels is preferred, regardless of platform', () => {
     setPreferredPlayer('channels');
     setNavigator({ userAgent: DESKTOP_MAC_UA, platform: 'MacIntel', maxTouchPoints: 0 });
@@ -75,8 +87,8 @@ describe('getPreferredPlayer / setPreferredPlayer', () => {
     localStorage.clear();
   });
 
-  it('defaults to vlc when nothing is stored', () => {
-    expect(getPreferredPlayer()).toBe('vlc');
+  it('defaults to playing in Prism when nothing is stored', () => {
+    expect(getPreferredPlayer()).toBe('prism');
   });
 
   it('persists and reflects the chosen player', () => {

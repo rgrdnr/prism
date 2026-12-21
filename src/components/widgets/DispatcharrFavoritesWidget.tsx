@@ -83,7 +83,7 @@ function DispatcharrFavoritesList({ className }: DispatcharrFavoritesWidgetProps
               return (
                 <a
                   key={channel.id}
-                  href={channel.watchUrl ? launchHref(channel.watchUrl, channel.channelName) : undefined}
+                  href={channel.watchUrl ? launchHref(channel.watchUrl, channel.channelName, channel.id) : undefined}
                   aria-disabled={disabled}
                   onClick={(e) => { if (disabled) e.preventDefault(); }}
                   className={cn(

@@ -56,7 +56,7 @@ describe('DispatcharrFavoritesWidget', () => {
     expect(screen.queryByText('No favorite channels yet')).not.toBeNull();
   });
 
-  it('renders favorite channels with a working vlc:// href', async () => {
+  it('renders favorite channels linking to the in-app player', async () => {
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows NT 10.0', configurable: true });
     Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
 
@@ -76,10 +76,33 @@ describe('DispatcharrFavoritesWidget', () => {
     await waitFor(() => expect(screen.queryByText('ESPN HD')).not.toBeNull());
 
     const link = screen.getByText('ESPN HD').closest('a');
-    expect(link?.getAttribute('href')).toBe(
+    // Fork: the default player is Prism's own page.
+    expect(link?.getAttribute('href')).toBe('/tv/watch/fav-1');
+    expect(link?.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('hands off to VLC when VLC is the chosen player', async () => {
+    localStorage.setItem('prism.dispatcharrPlayer', 'vlc');
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows NT 10.0', configurable: true });
+    Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
+    mockFetchOnce({
+      favorites: [
+        {
+          id: 'fav-1',
+          channelName: 'ESPN HD',
+          channelNumber: '206',
+          logoUrl: '/api/dispatcharr-favorites/logo/inst1/42',
+          watchUrl: 'http://192.168.0.149:9090/proxy/ts/stream/abc-123?output_profile=1',
+        },
+      ],
+    });
+
+    render(<DispatcharrFavoritesWidget />);
+    await waitFor(() => expect(screen.queryByText('ESPN HD')).not.toBeNull());
+    expect(screen.getByText('ESPN HD').closest('a')?.getAttribute('href')).toBe(
       'vlc://http://192.168.0.149:9090/proxy/ts/stream/abc-123?output_profile=1'
     );
-    expect(link?.getAttribute('aria-disabled')).toBe('false');
+    localStorage.removeItem('prism.dispatcharrPlayer');
   });
 
   it('disables the tile when watchUrl is null (service unreachable)', async () => {
