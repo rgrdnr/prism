@@ -14,6 +14,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { INVALID, badFilter, idFilter } from '@/lib/cache/listFilters';
 import { requireAuth, requireRole, getDisplayAuth } from '@/lib/auth';
 import { db } from '@/lib/db/client';
 import { chores, users, choreCompletions, pets } from '@/lib/db/schema';
@@ -40,7 +41,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const { searchParams } = new URL(request.url);
-    const assignedTo = searchParams.get('assignedTo');
+    // Checked before it reaches the cache key (#1535).
+    const assignedTo = idFilter(searchParams.get('assignedTo'));
+    if (assignedTo === INVALID) return badFilter('assignedTo');
     const enabledOnly = searchParams.get('enabled') !== 'false';
     // When true, return future-dated chores too (calendar overlay needs them
     // so a chore dragged onto a date later this month doesn't disappear).
@@ -102,6 +105,7 @@ export async function GET(request: NextRequest) {
           lastCompleted: chores.lastCompleted,
           nextDue: chores.nextDue,
           nextDueTime: chores.nextDueTime,
+          roundDue: chores.roundDue,
           timesPerDay: chores.timesPerDay,
           kind: chores.kind,
           petId: chores.petId,
@@ -185,6 +189,8 @@ export async function GET(request: NextRequest) {
         const pendingCompletion = pendingMap.get(row.id);
         return {
           ...formatChoreRow(row, pendingCompletion),
+          // The round's normal day while it is postponed (#1185).
+          ...(row.roundDue ? { roundDue: row.roundDue } : {}),
           doneToday: doneToday.get(row.id) ?? 0,
           ...(row.petId ? { todayTicks: ticksByChore.get(row.id) ?? [] } : {}),
         };
@@ -223,7 +229,7 @@ export async function POST(request: NextRequest) {
   const auth = await requireAuth();
   if (auth instanceof NextResponse) return auth;
 
-  const roleCheck = requireRole(auth, 'canManageChores');
+  const roleCheck = requireRole(auth, 'canAssignChores');
   if (roleCheck) return roleCheck;
 
   const { rateLimitGuard } = await import('@/lib/cache/rateLimit');

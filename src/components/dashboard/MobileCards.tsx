@@ -6,6 +6,7 @@ import { addDays, format, isSameDay, parseISO } from 'date-fns';
 import Link from 'next/link';
 import {
   Calendar,
+  Hourglass,
   Cloud,
   Sun,
   CloudRain,
@@ -28,6 +29,8 @@ import {
 } from 'lucide-react';
 import type { useDashboardData } from './useDashboardData';
 import type { CalendarEvent } from '@/types/calendar';
+import { useCountdown } from '@/lib/hooks/useCountdown';
+import { countdownSentence } from '@/lib/countdown';
 import type { BusRouteStatus, BusPrediction } from '@/lib/hooks/useBusTracking';
 import type { LiveTrack } from '@/lib/hooks/useBusLive';
 import { BusLiveMiniMap, LiveBusSummary } from '@/components/widgets/bus/BusLiveView';
@@ -240,6 +243,16 @@ export function MessagesCard({ data }: { data: DashData['messages'] }) {
       <p className="text-xs text-muted-foreground truncate">
         {latest ? `${latest.author.name}: ${latest.message}` : 'No messages'}
       </p>
+    </CardShell>
+  );
+}
+
+export function CountdownCard({ settings, events }: { settings?: Record<string, unknown>; events?: CalendarEvent[] }) {
+  const all = useCountdown(settings, events);
+  if (all.length === 0) return null;
+  return (
+    <CardShell icon={<Hourglass className="h-4 w-4 text-rose-500" />} title="Countdown">
+      {all.map((r, n) => <p key={n} className="text-sm" data-countdown-card>{countdownSentence(r)}</p>)}
     </CardShell>
   );
 }

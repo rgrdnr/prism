@@ -1,5 +1,5 @@
-import { test, expect } from '@playwright/test';
-import { loginViaAPI, loginViaUI, logout, dockSignButton, getFirstParent, getFirstChild, FamilyMember } from './helpers/auth';
+import { test, expect } from './helpers/test';
+import { loginViaAPI, loginViaUI, logout, dockSignButton, getFirstParent, getFirstChild, FamilyMember, verifySettingsPinViaAPI } from './helpers/auth';
 import { resetAll } from './helpers/reset';
 import { waitForQuiet } from './helpers/network';
 
@@ -82,7 +82,8 @@ test.describe('Authentication', () => {
   // #1197: a passcode is typed on the pad's letters, which widen the card.
   test('a child with a passcode signs in on the letter pad', async ({ page }) => {
     const PIN = process.env.E2E_PIN || '1234';
-    await loginViaAPI(page, parent.name);
+    // Editing another member needs the Settings PIN (#1529).
+    await verifySettingsPinViaAPI(page, parent.name);
     const fam = await (await page.request.get('/api/family')).json();
     const kid = ((fam.members ?? fam) as Array<{ id: string; name: string; pinLength?: number }>).find((m) => m.name === child.name)!;
     const set = (data: Record<string, unknown>) => page.request.patch(`/api/family/${kid.id}`, { data });
@@ -132,7 +133,7 @@ test.describe('Authentication', () => {
       // own length: a retry after a failed restore would otherwise read the
       // passcode's 6 and leave every later child sign-in failing.
       await logout(page).catch(() => undefined);
-      await loginViaAPI(page, parent.name);
+      await verifySettingsPinViaAPI(page, parent.name);
       expect((await set({ pinKind: 'digits', pinLength: PIN.length, pin: PIN })).ok()).toBe(true);
     }
   });
@@ -180,7 +181,9 @@ test.describe('Signed-in devices', () => {
       };
       expect(await cookieDays()).toBeLessThanOrEqual(7.01);
       await card.locator('[data-keep-signed-in]').click();
-      await expect(card.locator('[data-keep-signed-in]')).toHaveAttribute('aria-pressed', 'true');
+      // The click is the first request to its route, which the dev server
+      // compiles then: on CI that took longer than the default 5 seconds.
+      await expect(card.locator('[data-keep-signed-in]')).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 });
       expect(await cookieDays()).toBeGreaterThan(360);
 
       // The phone shows by name; signing it out ends its session.

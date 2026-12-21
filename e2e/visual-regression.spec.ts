@@ -46,7 +46,8 @@
  *   against this seed — never against a live local deployment.
  */
 
-import { test, expect, Page, type Locator } from '@playwright/test';
+import { test, expect, Page, type Locator } from './helpers/test';
+import { openDock } from './helpers/dock';
 import { runTestDb } from './helpers/testDb';
 import { loginViaAPI, verifySettingsPinViaAPI } from './helpers/auth';
 import { resetAll } from './helpers/reset';
@@ -77,10 +78,6 @@ function dynamicMasks(page: Page) {
     page.locator('[data-widget="Clock"]'),
     page.locator('[data-widget="Weather"]'),
     page.locator('[data-widget="Photo"]'),
-    // The wall's Menu tab shrinks to a nub after 8 quiet seconds (#989), so a
-    // shot catches either state; expectPainted() pins its width so this mask
-    // is one size. The dock spec measures its place, size and contrast instead.
-    page.locator('[data-dock-menu]'),
   ];
 }
 
@@ -120,11 +117,6 @@ async function setClientFlags(
 async function expectPainted(page: Page, marker?: Locator) {
   await page.waitForFunction(() => (document.body?.innerText ?? '').trim().length > 40, null, { timeout: 30000 });
   if (marker) await expect(marker).toBeVisible({ timeout: 30000 });
-  // The Menu tab's button is 96px wide while the tab is a nub and 140px while
-  // it is full, and it shrinks after 8 quiet seconds, so how long the page took
-  // to load decided the size of its mask. Pinned on the page, not through the
-  // screenshot's `style` option: masks are placed before that style applies.
-  await page.addStyleTag({ content: '[data-dock-menu] { width: 140px !important; }' });
 }
 
 /**
@@ -443,10 +435,10 @@ test.describe('Visual regression', () => {
       await setClientFlags(page, { theme });
       await page.goto('/');
       await waitForQuiet(page);
-      // Sign in lives on the dock (#922). On the wall the dock rests as a
-      // Menu word, so open it first when it is folded away.
+      // Sign in lives on the dock (#922). On the wall the dock rests out of
+      // sight (#1446), so bring it up first.
       const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
-      if (!(await signIn.isVisible())) await page.locator('[data-dock-menu]').click();
+      await openDock(page);
       await signIn.click();
       await page.waitForSelector('[data-testid="pin-modal"]', { timeout: 5000 });
       await page.waitForTimeout(400);
@@ -468,6 +460,20 @@ test.describe('Visual regression', () => {
       await expect(panel).toHaveScreenshot(`pin-modal-${theme}.png`, SCREENSHOT_OPTIONS);
     });
 
+    // The row over the editor's canvas (#1528): headed Preview, In use |
+    // Idle, and the link to the screen's own setting.
+    test(`editor preview row - ${theme}`, async ({ page }) => {
+      test.skip(!HAS_TEST_DB, 'Set E2E_HAS_TEST_DB=1 against a fresh-seeded DB');
+      await setClientFlags(page, { theme });
+      await loginViaAPI(page, parentName);
+      await page.goto('/?edit=1');
+      await page.waitForURL((u) => u.pathname.startsWith('/edit/'), { timeout: 60_000 });
+      const row = page.locator('[data-canvas-toggles]');
+      await expect(row.locator('[data-canvas-preview-heading]')).toBeVisible({ timeout: 60_000 });
+      await page.waitForTimeout(400);
+      await expect(row).toHaveScreenshot(`editor-preview-row-${theme}.png`, SCREENSHOT_OPTIONS);
+    });
+
     // More's three groups each sit in a panel of their own, and Feedback
     // sits beside Help (#1311). Same gate as the PIN modal: signed out, the
     // panel offers Sign in, and the seeded install is what it shows.
@@ -477,7 +483,7 @@ test.describe('Visual regression', () => {
       await page.goto('/');
       await waitForQuiet(page);
       const more = page.locator('[data-dock-more]');
-      if (!(await more.isVisible())) await page.locator('[data-dock-menu]').click();
+      await openDock(page);
       await more.click();
       const panel = page.locator('[data-dock-more-panel]');
       await expect(panel).toBeVisible();

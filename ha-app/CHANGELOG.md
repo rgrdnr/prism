@@ -4,6 +4,159 @@ The add-on ships the same Prism release as the standalone Docker image, so these
 notes are the release notes for the whole app. Earlier releases are on the
 [full changelog](https://sandydargoport.github.io/prism/CHANGELOG/).
 
+## [1.36.1] – 2026-12-21
+
+### Fixed
+- **Goals no longer lose points** (#1611): a recurring goal no longer swallows a week it didn't reach; those points flow on to the goals below. **Redeem** (was Reset) now spends the points, so a redeemed goal starts again at 0 and any extra points move on to the goals below, and it works per child, so one child can redeem a shared goal while the others keep their progress (#1602).
+
+### Added
+- **Goal history** (#1612): a count such as ×3 next to each child shows how many times they reached that goal.
+
+## [1.36.0] – 2026-12-21
+
+### Added
+- **More idle backgrounds, and Shuffle** (#1113): a screen can idle over **The weather sky** (clouds, rain or snow for the weather now, coloured by the time of day), **Slow colours** (soft colours drifting through the day) or **The season** (snow, blossom, fireflies or falling leaves). **Shuffle** picks one of the backgrounds you tick each time the screen goes idle, never the same twice running. Set them in **More > Edit layout > Screen > When idle**.
+- **More than one countdown** (#1594): a Countdown widget can count to several dates. The nearest is the big number and the others are rows under it, with dates already passed last. Add them under **More dates** in its settings. **Count down to this** on an event now adds the event as one more date, and keeps the date the widget already counted to.
+- **Goals for one child** (#1288): a goal can be for everyone or for some children, picked under **For** when adding or editing it. Only their points fill it, and other children's points go on to the next goal that is theirs. Existing goals stay for everyone.
+
+## [1.35.0] – 2026-12-20
+
+### Added
+- **Each day's forecast on the Meals page.** With weather set up, each day from today on shows its weather icon and high/low beside the date, the same forecast as the Calendar's week view. Past days and days beyond the forecast show nothing. ([#1251](https://github.com/sandydargoport/prism/issues/1251))
+- **A Sun arc widget.** A dashboard of your own can add the sun arc from Glance in More > Edit layout > Widgets: today's path of the sun, the sun at now, and today's timed events as beads, drawn to fit the widget. ([#995](https://github.com/sandydargoport/prism/issues/995))
+- **Count down to this.** An event's sheet has Count down to this, which points the dashboard's Countdown widget at the event, and adds a Countdown when the dashboard has none. A toast confirms it. ([#1593](https://github.com/sandydargoport/prism/issues/1593))
+
+## [1.34.1] – 2026-12-20
+
+### Added
+- **A dashboard for when a screen is turned upright.** A named screen can show a second dashboard while it is taller than wide, set in More > Edit layout > Screen > Shows > When upright, and goes back to its Normally dashboard when turned back. Its times still win over both. ([#1569](https://github.com/sandydargoport/prism/issues/1569))
+
+### Fixed
+- **The meals list loads while a repeating meal is being deleted.** Deleting a repeating meal at the moment its later dates were being made could make the Meals page fail to load once.
+
+## [1.34.0] – 2026-12-19
+
+### Added
+- **Update from Settings.** On a Docker install, **Settings > About > Update now** updates Prism in one click after `sudo ./scripts/install-updater.sh` is run once on the computer Prism runs on. Prism only asks for the update; a watcher on that computer runs it, so the app gets no Docker access. Without the watcher the card shows the command, and a Home Assistant add-on points to Home Assistant's own Update and Auto update. ([#1584](https://github.com/sandydargoport/prism/issues/1584))
+- **Countdown widget.** A new dashboard widget shows the days until a date, or the days since it, counted in the household time zone. The date is typed in or taken from a calendar event, and an option counts the last day in hours. ([#1231](https://github.com/sandydargoport/prism/issues/1231))
+- **Copy an event.** The event sheet has a Copy button that opens a new event filled in from the one you tapped, so you only change the date or time. ([#1491](https://github.com/sandydargoport/prism/issues/1491))
+- **Maintenance reminders in the app.** More > Maintenance lists reminders by next due date with add, edit, delete and Mark done, and a Maintenance widget shows what is due in the next two weeks. ([#1444](https://github.com/sandydargoport/prism/issues/1444))
+- **Custom chore categories.** Parents can add, rename and delete chore categories and pick the emoji for every category, built-in ones too, under Chores > the header menu > Manage categories; deleting a category moves its chores to Other. ([#841](https://github.com/sandydargoport/prism/issues/841))
+- **Choose the order of the dock.** Settings > Features > Dock order lists the dock's pages from left to right, and the up and down arrows move each one. ([#1174](https://github.com/sandydargoport/prism/issues/1174))
+- **Repeating meals.** When adding a meal, **Repeat** offers the same choices as an event or a task, including Custom, such as pizza every Friday. Deleting one of its meals asks whether to delete that meal or that one and every later one. ([#1572](https://github.com/sandydargoport/prism/issues/1572))
+
+### Changed
+- **What is finished takes less room.** On the dashboard's Chores widget, a chore ticked today becomes one slim, quieter line at the end of the list, and a list with nothing left says "All done today". ([#1004](https://github.com/sandydargoport/prism/issues/1004))
+- **Clearer glass on the Photo look.** Cards over a photo in light mode are lighter and clearer, so more of the photo shows through while text stays readable. ([#1179](https://github.com/sandydargoport/prism/issues/1179))
+- **Hardening batch.** Photo source updates return only the listed columns, source tokens from a request are stored encrypted, backup restore no longer uses a shell, and several routes check their inputs, sessions and rate limits more strictly. ([#1535](https://github.com/sandydargoport/prism/issues/1535))
+
+### Fixed
+- **Adding a shopping item on a tablet works.** Shopping's "Add an item" box has a **+** button to tap, and Enter on Prism's own on-screen keyboard now submits the field it is in, as a hardware Enter does, so other fields that add on Enter work from that keyboard too. ([#1585](https://github.com/sandydargoport/prism/issues/1585))
+- **A screen setting changed during a sync is kept.** On a named screen, a setting changed while the screen was sending its settings to the server could be put back to the old value and never sent. It is now kept and sent on the next round.
+
+### Internal
+- **API auth levels from the code.** docs/api-auth-levels.md is now generated from the guard each route handler calls, and Repo hygiene fails when it is stale or a handler is unguarded and not allowlisted. ([#1532](https://github.com/sandydargoport/prism/issues/1532))
+- **Voice typing on a wall display.** The https guide and Help now explain what the keyboard's mic key needs on a kiosk opened by an http:// address: Google Chrome, the secure-origin flag, a reboot and a microphone. ([#1508](https://github.com/sandydargoport/prism/issues/1508))
+- **CI builds the app once.** Each pull request's run builds the app in one job and the browser test jobs share it, and browser tests answer weather from a stand-in instead of the live service, so an outage there no longer fails CI. ([#1534](https://github.com/sandydargoport/prism/issues/1534))
+
+## [1.33.1] – 2026-12-19
+
+### Fixed
+- **The Home Assistant add-on opens a database made by an older Postgres.** 1.32.0 and 1.33.0 shipped Postgres 19, which could not open a bundled database made by Postgres 18, so an existing install stopped starting after the update. The add-on now upgrades the database at start and keeps the data as it was in `/data/postgres.pg18`. The add-on also names its Postgres version, so a base image update no longer changes it. ([#1570](https://github.com/sandydargoport/prism/issues/1570))
+
+## [1.33.0] – 2026-12-15
+
+### Added
+- **Repeating tasks.** A task has **Repeat**, with the same choices as a repeating event. Ticking one completes it and adds the next; a task ticked late is not overdue again at once. ([#1495](https://github.com/sandydargoport/prism/issues/1495))
+- **One meal on several days.** When adding a meal, **Days** takes more than one day, and saving puts the meal on each. ([#1496](https://github.com/sandydargoport/prism/issues/1496))
+- **Tasks due on Glance.** A new **Tasks due** line, off until turned on in More > Edit layout > Widgets, counts tasks due today or overdue and ticks them off. ([#1498](https://github.com/sandydargoport/prism/issues/1498))
+- **Glance counts the shopping list you choose.** With two or more lists, the **Shopping list** row in More > Edit layout > Widgets picks the one the line counts. ([#1497](https://github.com/sandydargoport/prism/issues/1497))
+- **Custom chore frequency.** The chore editor's **Frequency** has **Custom**, repeating every 1 to 365 days. ([#1494](https://github.com/sandydargoport/prism/issues/1494))
+- **The bus card counts down to when the bus usually comes.** Before the first stop it shows the earliest the bus has reached your stop lately, and the timetable lateness is gone. ([#1512](https://github.com/sandydargoport/prism/issues/1512))
+- **Trusted screens are listed under Settings > Security**, each with its own Remove. ([#1529](https://github.com/sandydargoport/prism/issues/1529))
+- **Postpone a chore, or skip a round.** The **…** on a chore's row has Postpone a day, Postpone a week and, with a parent's PIN, Skip this round. The chore keeps its usual repeat, a skip earns no points, and History lists each one with who did it. ([#1185](https://github.com/sandydargoport/prism/issues/1185))
+
+### Changed
+- **The layout editor.** On a phone or computer, + Add widget places the new widget inside the screen at the first free spot, selects it and scrolls to it; an unselected widget drags on the first try; overlapping widgets are shown. ([#1520](https://github.com/sandydargoport/prism/issues/1520))
+- **The editor's preview pills are labelled Preview.** Day / Night hides while In use is chosen, Look > All widgets applies a pick to every widget at once, and a save says Saved. ([#1528](https://github.com/sandydargoport/prism/issues/1528))
+- **The Screen tab on an unnamed device edits "New and unnamed screens".** Its idle and night look is the household's setting for those screens. On a named screen, Editing lists what that screen shows, then other dashboards. ([#1527](https://github.com/sandydargoport/prism/issues/1527))
+- **The agenda pins each day's heading and all-day events** while it scrolls, and on a dashboard it opens with the last ended event above the next one. ([#1509](https://github.com/sandydargoport/prism/issues/1509))
+- **A Voice or bus token reaches only its own endpoints.** A token made with the Voice API only or Live bus position provider scope gets a 403 from every endpoint outside its scope. The read-only Home Assistant sensors keep working with a Voice token and show what the wall display shows. A Full access token is unchanged.
+
+### Fixed
+
+- **The bus ETA no longer jumps at the first stop**, and it is never later than the bus. ([#1511](https://github.com/sandydargoport/prism/issues/1511))
+- **The bus map's route line is smooth** instead of wobbling with the GPS. ([#1510](https://github.com/sandydargoport/prism/issues/1510))
+- **A swipe that starts on a meal, chore or task scrolls the calendar.** Dragging one now takes a half-second press with a finger. ([#1493](https://github.com/sandydargoport/prism/issues/1493))
+- **On a see-through calendar, the pinned agenda day has no band** until rows scroll under it, then it takes the card's glass. ([#1550](https://github.com/sandydargoport/prism/issues/1550))
+- **The arc's All day line names each event once.** ([#1492](https://github.com/sandydargoport/prism/issues/1492))
+- **Shopping list pills count only items still to buy.** ([#1487](https://github.com/sandydargoport/prism/issues/1487))
+- **The Chores category filter shows each category's emoji.** ([#1499](https://github.com/sandydargoport/prism/issues/1499))
+- **Sync all reaches its own server directly**, so it works behind a reverse proxy. ([#1522](https://github.com/sandydargoport/prism/issues/1522))
+- **The last parent cannot be demoted**, and demoting another parent needs their PIN.
+- **An unreadable database answers 503** instead of opening the setup window.
+- **Outbound requests connect to the address that was checked.** Calendar feeds, photo servers and recipe sites are reached at the address Prism checked, CalDAV and CardDAV requests get the same check on every redirect and link, and the recipe importer's browser fallback opens no WebSockets and starts only for a parent. (#1530)
+- **Photos from a photo server are served only as pictures or videos.** Anything else the server sends back, such as a web page, gets an error instead of being passed to the browser. A photo server on the home network is also followed only on the address it was added with. ([#1524](https://github.com/sandydargoport/prism/issues/1524))
+- **A calendar feed that is too big or too slow shows a sync error.** A feed now has 30 seconds to arrive, may be up to 10 MB, and may hold up to 20,000 events; past any of these the calendar shows the reason as its sync error. Bus emails and recipe pages are read in time that grows with their length, not faster, so a very long one cannot stall the server. ([#1525](https://github.com/sandydargoport/prism/issues/1525))
+- **Wrong PINs from one device no longer lock everyone out.** Sign-in attempts are counted per device as well as per member, and a named or trusted wall screen keeps its own allowance. Each wrong PIN goes to the activity log with the member and the device, and Settings > Security says when a member has had more than 10 in a day. When the attempt store cannot be reached, the PIN check waits instead of letting every guess through. ([#1523](https://github.com/sandydargoport/prism/issues/1523))
+- **The MCP server marks synced text as data from outside.** Every tool result puts Prism's answer inside a marked block with a notice that its text, such as an event description someone else wrote, is data and not instructions. The server says the same once when an assistant connects. ([#1526](https://github.com/sandydargoport/prism/issues/1526))
+
+- Settings changes that decide who can do what now need a recent parent PIN on the server, from any device, and each trusted screen can be removed on its own under Settings > Security > Trusted screens. (#1529)
+- **The signed-in devices list keeps a device for as long as it stays signed in.** Each use of a session renews its place in the list for the rest of the session's life, so Settings > Security > Signed-in devices shows every one and signing out reaches each one.
+- **Adding, editing and deleting a chore takes a parent everywhere.** The Chores page already asked for a parent. The API behind it now gives the same answer to any caller.
+- **The sign-in page is drawn on the server again.** Its open PIN box needed the browser's page to draw into, so the server's render of the page failed every time and the browser drew it from scratch. The box now opens once the page is in the browser. ([#1467](https://github.com/sandydargoport/prism/issues/1467))
+- **On a phone, Shopping's round Add always opens the add field.** A tap while the lists were still loading, or while Manage was open, did nothing. Now it waits for the list, or leaves Manage, and puts the cursor in the add field. ([#1434](https://github.com/sandydargoport/prism/issues/1434))
+- **In 3 Months on a 720p screen, "+N" is no longer cut off.** A month that needs six week rows leaves each day about 18px under its number, less than the "+N" row's height, so its bottom was clipped. A day without room for it now shows "+N" beside the day number. ([#1443](https://github.com/sandydargoport/prism/issues/1443))
+
+### Internal
+- **Lint runs on eslint 10.** The rules and their findings are unchanged: a full run reports the same 895 warnings, rule for rule, as eslint 9 did.
+- **The recipe import parser runs on parse5 8.** parse5 8 ships only as an ES module, so jest now transforms it and its `entities` dependency.
+- **Every Help direction is followed in a browser.** Help marks each path such as "More > Edit layout > Screen > When idle", and a browser check opens the app and follows every one, failing when a step is missing. A jest check fails when Help writes a path without marking it.
+- **The database driver is postgres 4.** It keeps postgres 3's parameter types (`infer: true`), so a value in a raw query is typed from its JavaScript value as before. Jest loads the driver, which ships only as an ES module, through a small transform.
+- **Type-checking runs on TypeScript 6.** `tsconfig.json` drops the deprecated `baseUrl` and names its global types, and the map code imports the GeoJSON types it uses.
+- **`ws` and `minimatch` are past two security advisories.** npm overrides move the `ws` used by puppeteer-core and jsdom to 8.23.0 (memory exhaustion from automatic pong replies) and the `minimatch` used by typescript-eslint to 11.0.8 (`escape()` output that matches the wrong text).
+- **The browser-test server keeps idle connections for 10 minutes.** Node closes an idle connection after 5 seconds, and a test request that reused one just then failed with ECONNRESET now and then on CI.
+- **The browser tests run against a production build.** They ran on the webpack dev server, which compiles each page the first time it is asked for: the first test to open a page sometimes timed out on CI, and over a full run the server grew to about 4.3 GB, past the memory a local test stack has. CI now runs `npm run build` and the tests use `next start`, which peaked at 0.46 GB over the same specs. `E2E_SERVER=dev` brings the dev server back, and with it Playwright first opens the busiest pages on CI so no test waits on their compile.
+- **Icons come from lucide-react 1.** The same icons are used; some are drawn a little differently, and the visual baselines are updated to match.
+
+### Known issues
+- **On an iPhone, a named screen's editor can crash the tab** (Settings > Screens > Edit). Edit the dashboard from a computer or the wall display meanwhile. ([#1557](https://github.com/sandydargoport/prism/issues/1557))
+
+## [1.32.0] – 2026-12-05
+
+### Added
+- **On the wall, the dock stays out of sight until someone reaches for it.** With Auto-hide navigation on, a dashboard shows nothing at the bottom edge at rest. A tap anywhere brings up the **Menu** tab and presses nothing else; a tap on the tab, or pulling it up, slides the dock up as a drawer. The tab goes after 8 quiet seconds, the dock after ten. A tap that wakes the screen from Idle, Away or Babysitter mode only wakes it. ([#1446](https://github.com/sandydargoport/prism/issues/1446))
+- **A device with no name has a Name this screen button.** More > Edit layout > Screen starts with **Name this screen** on a device nobody named. It asks for the name, with **Or it is** for a device that had a name before, and is gone once the device is named. Before, the only way to name a device was **Edit** on **Normally** or **+ Add a time**. Settings > Screens now says under its list how to add a screen. ([#1448](https://github.com/sandydargoport/prism/issues/1448))
+- **A screen can be light by day and dark at night.** More > Edit layout > Screen > **Light or dark** (and Settings > Appearance) has a third choice, **Light by day, dark at night**. The screen is dark through its own night, the one set in When idle > Advanced > **Night is** (dusk to dawn at the household location, or set times), whether or not anyone is using it, and changes over at the edge on its own. Settings > Appearance > **New screens start as** offers it too. ([#1415](https://github.com/sandydargoport/prism/issues/1415))
+
+### Security
+- **Every npm package version is at least 14 days old before it lands.** Dependabot now waits 14 days instead of 7, and a new check reads every version a pull request adds to a lockfile, including ones pulled in indirectly. A younger version passes only as a checked security fix: a reviewed GitHub advisory names that exact version, its provenance matches the release it replaces, and it adds no install script and no dependency. ([#1404](https://github.com/sandydargoport/prism/issues/1404))
+
+### Fixed
+- **Overdue tasks show at the top of the dashboard Tasks widget.** The widget listed tasks by priority first and showed only the first few, so an overdue medium-priority task could sit behind high-priority tasks due weeks later and be counted in "+N more tasks" instead of shown. Overdue tasks now come first, then the rest by priority and due date, and a task with a due date now comes before one without. ([#1445](https://github.com/sandydargoport/prism/issues/1445))
+- **A second Google Tasks list connects without pasting the token again.** On an install reached at a private address, Google is connected by pasting a refresh token, and the list picker opened only after that paste. Each other list's **Connect** in Settings > Integrations > Google said "Not from this address". Once a Google Tasks list is connected, Connect now opens the list picker with the token Prism already holds, on any address. If that token was made without the Tasks scope, the browser sign-in is used where Google allows it, and otherwise Prism says to paste a token with the Tasks scope. ([#1439](https://github.com/sandydargoport/prism/issues/1439))
+- **A dashboard agenda opens at today when today has only all-day events.** A Calendar widget showing the agenda opened at the first day with a timed event, skipping today and any following days that held only all-day events, and went back there 30 seconds after you scrolled up. It now opens at the first day with anything not yet over, all-day events included, at that day's heading. ([#1453](https://github.com/sandydargoport/prism/issues/1453))
+- **Weather answers within seconds when the weather service hangs.** A request to the weather service now gives up after 5 seconds. Before, a hung service held a screen's weather request for 20 seconds or more, since a failed request is tried a second time.
+- **More > This screen > Idle now works on a dashboard.** On a screen's dashboard the tap made the screen idle but left More open over it, so it looked like nothing happened. More and the dock now close and the screen shows its idle scene straight away. ([#1441](https://github.com/sandydargoport/prism/issues/1441))
+- **Calendar events on a Glass or Frosted card are see-through like the card.** On a dashboard whose Calendar widget is set to Glass or Frosted, each event was drawn on the solid card colour, so it showed as a white block (a dark one in dark mode). An event is now only a tint of the person's colour, so it fades with the card, and its text still reaches the usual contrast over any photo. ([#1442](https://github.com/sandydargoport/prism/issues/1442))
+- **A failed demo seed says it failed.** Settings > Backup could report "Database has been seeded with demo data" when the seed had failed, for example on a database that already holds a household. It now shows the error. ([#1440](https://github.com/sandydargoport/prism/pull/1440))
+- **The sign-in letter keys are easier to tap.** For a member with a passcode, the letter keys on the sign-in pad are 44px tall, the size of the app's other touch targets; they were 38.5px. The pad still fits on a phone and on the wall without scrolling. ([#1425](https://github.com/sandydargoport/prism/issues/1425))
+- **A busy day in Month and 3 Months shows every event that fits above "+N".** A day's list set aside a whole event row for its "+N" button, which is shorter than an event, so at some cell heights one event that would have fit was folded into "+N". The button now takes only its own height. ([#1414](https://github.com/sandydargoport/prism/issues/1414))
+- **A screen loaded at bus time stays on its bus dashboard.** A screen with a bus switch that was reloaded or turned on during bus time opened on the bus dashboard and then flipped to its own, and reached the bus dashboard again only once nobody had touched it for a minute. It now waits for the bus times before choosing, so it stays on the bus dashboard. If the bus times cannot be read when it starts, it shows its own dashboard and moves to the bus dashboard as soon as they arrive, without waiting for the minute. ([#1431](https://github.com/sandydargoport/prism/issues/1431))
+- **A phone shows the live bus map.** While the bus is moving, the Bus Tracker card on a phone's dashboard of cards shows a small map with the bus under the arrival line, and a tap on the card or the Bus tile opens the full map in a sheet. Before, a phone showed only the one line, and the map appeared only on larger screens. ([#1416](https://github.com/sandydargoport/prism/issues/1416))
+- **The live bus shows within seconds of opening the app, even on a slow wake.** A phone's first request after waking often fails before its network is back, and the bus card then waited a full minute for its next look, so opening the app during a trip showed the map only some of the time. A failed look is now tried again after 5 seconds. ([#1416](https://github.com/sandydargoport/prism/issues/1416))
+- **View > Grid lines turns the lines on and off in every Calendar view, and is on unless you turn it off.** Off used to leave faint lines in Month, a border on each 2 Weeks card and the line between Week's day columns, and Agenda ignored it. Now on draws the lines in every view, Agenda included (its line beside each day and a line between days), and off draws none. Every device starts with it on, the look Month and 2 Weeks already had. ([#1406](https://github.com/sandydargoport/prism/issues/1406))
+- **Events and chores land on the right day right after the household time zone is learned.** The first time a parent signs in and Prism saves the household's zone, cached events and chores are refreshed, as saving the zone in Settings already did; before, they could keep days from the server's zone for a while. ([#1247](https://github.com/sandydargoport/prism/issues/1247))
+- **The dashboard's Chores widget turns a chore Late when its time passes.** It used to wait for new data, so on a wall nobody touched a chore due at 5 PM still read as due at 5:30. ([#1248](https://github.com/sandydargoport/prism/issues/1248))
+- **Manage calendars fits on a phone.** Each calendar's card was cut off on the right, hiding its switches. Sheets now keep their content inside their width, and a long calendar name wraps. ([#1399](https://github.com/sandydargoport/prism/issues/1399))
+- **Sheets give a phone more of its width.** A sheet's padding on a phone is 20px instead of 32px, and Manage calendars sits 8px from each edge, so a calendar's rows have about 15% more room. ([#1399](https://github.com/sandydargoport/prism/issues/1399))
+- **The bus map's line follows the streets round corners.** Positions arrive up to 200 m apart, so the line the bus has driven, and the usual path it follows, cut across corners in straight lines. On a route that ends where it began, most earlier trips were left out of the usual path, which stayed as sparse as one trip, and the line the bus has driven was drawn from its raw positions. Every recent trip now counts, so the usual path fills in the corners and the solid line follows it. On a street the route uses twice, each position is matched to the pass heading the way the bus is going.
+- **The dock marks Calendar after Manage calendars opens from an old Settings link.** An old link or bookmark to Settings > Calendars opens Manage calendars on the Calendar page; when that link came from a screen, no page on the dock was marked as the open one. Calendar is now marked there, as on any other page. ([#1426](https://github.com/sandydargoport/prism/issues/1426))
+
+### Internal
+- **The image no longer ships npm, npx or esbuild.** The running app never used them, and they carried known vulnerabilities that image scanners reported. ([#1440](https://github.com/sandydargoport/prism/pull/1440))
+- **CI runs every browser spec, or says why not.** A new E2E pages job, in two halves, runs each `e2e/*.spec.ts` that `e2e/NOT_IN_CI.md` does not name; that file gives each spec left out a one-line reason. Specs that had fallen behind the app (the dock, dialogs, the settings PIN, the household time zone) were brought up to date. ([#1420](https://github.com/sandydargoport/prism/issues/1420))
+
 ## [1.31.1] – 2026-11-29
 
 ### Fixed

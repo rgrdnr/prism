@@ -1,8 +1,10 @@
 /**
  * Test database client — connects to prism_test database.
  *
- * Reads DB_PASSWORD from .env at project root so credentials
- * are never hardcoded. Uses localhost:5433 (the Docker host port).
+ * TEST_DATABASE_URL, when set, names the database (CI gives the suite its
+ * own database beside the e2e one). Otherwise reads DB_PASSWORD from .env at
+ * project root so credentials are never hardcoded, and uses localhost:5433
+ * (the Docker host port).
  */
 
 import fs from 'fs';
@@ -10,7 +12,7 @@ import path from 'path';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from '../schema';
-import { DB_SESSION_PARAMS } from '../client';
+import { DB_INFER_TYPES, DB_SESSION_PARAMS } from '../client';
 
 function getDbPassword(): string {
   // If already set in environment, use it
@@ -50,8 +52,9 @@ let _testDb: ReturnType<typeof drizzle<typeof schema>> | null = null;
 
 export function getTestDb(): ReturnType<typeof drizzle<typeof schema>> {
   if (!_testDb) {
-    const password = getDbPassword();
-    const connectionString = `postgresql://prism:${password}@localhost:5433/prism_test`;
+    const connectionString =
+      process.env.TEST_DATABASE_URL ||
+      `postgresql://prism:${getDbPassword()}@localhost:5433/prism_test`;
 
     _testClient = postgres(connectionString, {
       max: 5,
@@ -61,6 +64,7 @@ export function getTestDb(): ReturnType<typeof drizzle<typeof schema>> {
       // The same session zone as the app, so now() defaults on zone-less
       // columns are UTC here too, whatever the test database's default is.
       connection: DB_SESSION_PARAMS,
+      infer: DB_INFER_TYPES,
     });
 
     _testDb = drizzle(_testClient, { schema });

@@ -10,7 +10,7 @@ A parent arranges layouts in the editor: the dashboard drawn on a canvas at the 
 
 ### Entering the editor
 
-Open **More** on the dock, the row of pages at the bottom of the screen, and choose **Edit layout** under **This screen**. If the dock is tucked behind the small **Menu** tab on the bottom edge, tap the tab first. Signed out, **Edit layout** asks for a parent's PIN, and while a child is signed in it isn't there. From a page other than the dashboard it opens the screen's dashboard with the editor open.
+Open **More** on the dock, the row of pages at the bottom of the screen, and choose **Edit layout** under **This screen**. If the dock is out of sight, tap the screen to bring up the small **Menu** tab on the bottom edge, then tap the tab. Signed out, **Edit layout** asks for a parent's PIN, and while a child is signed in it isn't there. From a page other than the dashboard it opens the screen's dashboard with the editor open.
 
 The editor looks the same on every device. It opens on a canvas: the dashboard laid out at the size of the screen that shows it, scaled to fit the window, so what you arrange is what the wall shows. A header above the canvas says which screen you are editing and which dashboard the canvas has open, for example "Hallway screen · Editing Main dashboard", with a **...** menu for the dashboard's jobs. The controls sit in a column beside the canvas (below it on a phone), with one panel always open, and none of them covers the canvas: three tabs, **Screen**, **Widgets** and **Look**, with **Cancel** and **Done** above them.
 
@@ -21,7 +21,8 @@ The editor looks the same on every device. It opens on a canvas: the dashboard l
 The header:
 
 - The screen's drop-down lists every named screen, set to this one. Picking another opens that screen's editor, asking first when changes are not saved. The pencil beside it renames the screen in place: Enter or leaving the field saves it at once, as *Settings > Screens* renames one; Esc keeps the old name. Editing a dashboard with no screen, it says **No screen**, and on a device with no name, **Not named yet**.
-- **Editing** lists every dashboard, Glance first. Picking another opens it on the canvas, on the same tab. It never changes what the screen shows, which is **Screen > Shows > Normally**.
+- **Editing** lists every dashboard, Glance first. On a named screen it lists what that screen shows first (Normally, then its times), then **Other dashboards...**; one of those opens with no screen in the header. Picking another opens it on the canvas, on the same tab. It never changes what the screen shows, which is **Screen > Shows > Normally**.
+- Under them, a line names the screens that show the dashboard, for example "Main is shown on: Den, Hall" or "Only this screen shows it": a change reaches every one of them. After **Done**, **Saved** names them too when there is more than one ("Saved. Den and Hall show the change.").
 - The **...** menu: **New dashboard**, **Make a copy**, **Rename**, **Export**, **Import**, **Share to the gallery**, **Reset** and **Delete** (see [Multiple dashboards](#multiple-dashboards)). On Glance it has no Rename, Import or Share, and Delete is off.
 
 Each tab opens with a line that says whose settings it holds: "Hallway · This screen" on **Screen**, "Main · Every screen that shows it" on **Widgets** and **Look**. A section ends with at most one fold, named **Advanced**. What each tab holds:
@@ -30,19 +31,19 @@ Each tab opens with a line that says whose settings it holds: "Hallway · This s
 - **Screen**, first: the screen's whole day, in rows (see [Which dashboard a screen shows](#which-dashboard-a-screen-shows-and-when-it-switches) and [Idle, away and sitter screens](DISPLAY-MODES.md)):
   - A line naming the screen, then one sentence that says what it does, for example "Hallway shows Main. On school days it shows Bus board around bus time and stays awake for it. Idle for 2 minutes, it becomes a photo frame. At night the photo frame is 50% darker." It follows each change before **Done**, and says so when something will not happen, such as "It never idles, so it has no night look."
   - A strip of today: night shaded by the screen's own night, each time it shows another dashboard a band in the colour of the swatch on that row (never narrower than 12 pixels, so a short one still shows), and a line at now. The exact times are in the rows.
-  - **Shows**: **Normally**, then the screen's times, in the order that decides an overlap, each with **Edit**.
+  - **Shows**: **Normally**, **When upright**, then the screen's times, in the order that decides an overlap, each with **Edit**.
   - **When idle**: **Idle after**, then **By day** and **At night**: what it shows, and how much **Darker** at night. **Advanced** has when night is and the photo frame's motion.
   - **This screen: light or dark, photos behind the dashboard**: **Light or dark** (Light, Dark, or Light by day, dark at night, which is dark through the night set under **When idle > Advanced > Night is**), **Photos behind the dashboard** and **New photo every**.
   - **Advanced**: **Orientation**, **Performance**, **On-screen keyboard**, **Auto-hide navigation**, **Sign out after** and **Notices**.
 
-  On a device with no name, the idle rows work and apply to that device; **Normally** and **Add a time** ask for a name first, in place. Editing a dashboard with no screen, from a laptop say, there is no Screen tab, so nothing in the editor can change that device's own settings.
+  On a device with no name, the tab starts with **Name this screen**, which asks for a name, with **Or it is** to take back a name the device had before (after a browser reset, say); once named, the button is gone. The tab is headed **New and unnamed screens**: its idle rows set the idle and night look of every device nobody named, the same setting as *Settings > Screens > New and unnamed screens show*, and **Done** saves it there. Light or dark, the photos, **Idle after** and **Advanced** stay that device's own. **Normally** and **Add a time** ask for the name first, in place. Editing a dashboard with no screen from a named device, there is no Screen tab, so nothing in the editor can change that device's own settings.
 - **Look**: the dashboard's **Text size**, and under **All widgets** one **Fill**, **Outline** and **Text** colour for every widget (see [Text size](#text-size) and [Widget properties](#widget-properties)). On Glance it has the text size only, since Glance has no cards.
 
 Over the canvas, the toggles **In use | Idle** and **Day | Night** pick which of the screen's four states it draws, each as the screen draws it, and the line under the canvas names it: "Main, idle, at night: a photo frame, 50% darker. 1280 x 800." (see [Idle, away and sitter screens](DISPLAY-MODES.md)).
 
 Everything in the editor waits for **Done**, including the text size and the screen's own settings, on a device with no name too. A dot on a tab means that tab has changes you haven't saved, and **Unsaved changes** beside **Done** says so for the whole editor. **Done** saves everything and **Cancel** puts it all back. The header menu's jobs that make, copy, delete or import a dashboard are their own actions, as before, and a rename saves at once.
 
-Opening another dashboard from **Editing**, or another screen from the screen's drop-down, with changes not saved asks first: **Save and switch** saves them and opens it, **Discard** opens it without them, and **Stay** keeps you where you are.
+Opening another dashboard from **Editing**, another screen from the screen's drop-down, or leaving by the back link in the top-left corner, with changes not saved asks first: **Save and switch** saves them and opens it, **Discard** opens it without them, and **Stay** keeps you where you are.
 
 ### Glance, the built-in dashboard
 
@@ -124,7 +125,7 @@ You can make a separate dashboard for each room or screen. **Editing**, in the e
 
 #### Which dashboard a screen shows, and when it switches
 
-A named screen shows one dashboard, and can switch to another for a while. Both are set in the screen's own editor, in More > Edit layout > Screen > Shows: **Normally** is its dashboard, shown outside its times, and each time is a row of its own under it, with a swatch in the colour of its band on the strip. **Normally** can be **Same as new screens**, which follows whatever *Settings > Screens* sets for new and unnamed screens. Two screens can show the same dashboard, and each keeps its own times.
+A named screen shows one dashboard, and can switch to another for a while. Both are set in the screen's own editor, in More > Edit layout > Screen > Shows: **Normally** is its dashboard, shown outside its times, and each time is a row of its own under it, with a swatch in the colour of its band on the strip. **Normally** can be **Same as new screens**, which follows whatever *Settings > Screens* sets for new and unnamed screens. **When upright**, under it, is the dashboard the screen shows while it is turned taller than wide, for a tablet that is rotated; turned back, it shows **Normally** again. **Same as Normally** keeps one dashboard either way, and its times still win over both. Two screens can show the same dashboard, and each keeps its own times.
 
 - **Bus time** follows your bus routes: from 30 minutes before each route's time at the stop to 15 minutes after, on the route's days. A route due at 7:45 on weekdays switches the screen from 7:15 to 8:00. Change the route's time and the switch moves with it. The row lists the routes it follows and their days, and opened, the windows it will use. It still switches on a school holiday, because routes have no holiday calendar.
   - **Routes**: with two or more bus routes, the row has a chip for each, all on to begin with. Turn one off to leave that route out. With every route on, the switch also follows routes added later. One always stays on.
@@ -135,7 +136,7 @@ A named screen shows one dashboard, and can switch to another for a while. Both 
 
 **+ Add a time** and, if bus tracking is set up (at least one route in *Settings > Bus Tracking*), **+ Add bus time** add one; a bus row made before keeps its row either way; a screen can have up to 12. Higher rows win where times overlap, and the arrow on an opened row moves it up. A row that a higher one covers says so, for example "Covered by Bus time (Bus board) above, so it never shows." A row's dashboard list ends with **New dashboard...**, which makes a new dashboard there and then and switches the row to it. **Open** edits that dashboard. Nothing reaches the screen until **Done**, and **Cancel** puts it all back. **Editing**, in the header, only changes which dashboard the canvas has open, so editing another one never changes what the screen shows.
 
-A device nobody named shows the dashboard set in *Settings > Screens > New and unnamed screens show* and never switches. To give it times, name it: open the editor on it, then **Screen** > **Normally** > **Edit** or **+ Add a time**, which ask for a name first.
+A device nobody named shows the dashboard set in *Settings > Screens > New and unnamed screens show* and never switches. To give it times, name it: on that device, choose More > Edit layout > Screen > **Name this screen**. *Settings > Screens* says the same under its list.
 
 Make a dashboard to switch to with **Make a copy** in the header menu and rearrange it there. When a switch starts or ends, the screen changes over in place: widgets that are on both dashboards slide to their new spots and the others fade. The change waits until nobody has touched the screen for a minute, and it never happens while someone is editing the layout. If you open another dashboard by hand, the screen keeps it until it next goes idle, or until a switch starts or ends, and then shows its own again. This works with no switches too. The screen never goes idle while its editor is open, on the screen or from a phone, so nothing dims or covers the editor. With reduced motion turned on the dashboards crossfade, and at the **Minimal** performance level they swap instantly.
 
@@ -172,10 +173,12 @@ On the live dashboard the box around your widgets is stretched to fill the real 
 
 #### Placing and sizing widgets
 
-- **Drag** a widget to move it on the grid.
+- **Drag** a widget to move it on the grid. The first drag moves it, selected or not, and selects it.
+- A widget dropped on another is tinted red, as is the one under it, and a line under the canvas and beside **Done** names both, for example "Clock overlaps Chores." Move one off to clear it.
+- A widget that runs past the bottom of the screen makes the screen shrink the whole dashboard to fit it in. **Done** asks first and names that widget; **Cancel** goes back to arranging, **Save anyway** saves it as it is.
 - **Tap** a widget to select it; it is marked **Move**. Tap it again for resize mode, marked **Resize**, and drag the handles on its edges and corners. A third tap lets it go.
 - With a widget selected, **Delete** or **Backspace** removes it, with **Undo** in the message that follows. The arrow keys move it one cell, or in resize mode make it wider or taller (right, down) or narrower or shorter (left, up). No key acts while you type in a field or hold Ctrl, Alt or Cmd.
-- In the **Widgets** panel, **On this dashboard** lists each widget with its **X**, **Y**, **W** and **H**, for exact placement. Tap a widget's name there to pick it, as a tap on the screen does; the **×** beside the name hides it, and **+ Add widget** brings back a hidden one. A widget added new takes the fill, outline and text the other widgets all share; where they differ, it starts with the theme's default.
+- In the **Widgets** panel, **On this dashboard** lists each widget. Tap a widget's name there to pick it, as a tap on the screen does; the **×** beside the name hides it. **+ Add widget** adds one, or brings back a hidden one: it lands inside the screen (smaller when its own size has no room), is selected with its settings open, and the list closes. **Exact position**, under the list, has each widget's **X**, **Y**, **W** and **H** for exact placement. A widget added new takes the fill, outline and text the other widgets all share; where they differ, it starts with the theme's default.
 
 The widgets are **Clock, Weather, Calendar, Tasks, Chores, Shopping, Meals, Messages, Photos, Points/Goals, Birthdays, Wishes, and Bus Tracker.**
 
@@ -188,18 +191,35 @@ Pick a widget on the screen or in the list in the **Widgets** panel (**More > Ed
 - **Outline**: the border's colour and opacity, including **None** to remove the widget's border.
 - **Text**: the text colour, and **Size** (S, M, L or XL).
 - **Apply to all widgets**, under each of **Fill**, **Outline** and **Text**: puts this widget's fill, outline, or text colour and size on every widget of the dashboard, hidden ones too. The line under it says how many widgets differ, or that every widget already matches.
-- **More > Edit layout > Look > All widgets** does the same without picking a widget: one **Fill** (Theme, Glass, Frosted or None), **Outline** (Theme or None) and **Text** colour (Theme, Light or Dark), each with **Apply to all** and a line that says how many widgets differ. It starts on the one most widgets have. To turn outlines off everywhere, pick **None** under **Outline**, then **Apply to all**.
+- **More > Edit layout > Look > All widgets** does the same without picking a widget: one **Fill** (Default, Glass, Frosted glass or Transparent), **Outline** (Default or None) and **Text** colour (Default, White or Black), the same words as a single widget's. A pick goes on every widget on the canvas at once, and **Done** saves it. Each row starts on the one most widgets have and says how many differ. To turn outlines off everywhere, pick **None** under **Outline**.
 - **Align**, for the clock and the weather, under **Text**: **Across** (Auto, Left, Centre, Right) and **Up/down** (Auto, Top, Middle, Bottom) set where the contents sit. On **Auto**, a small tile (a third of the width or less) that touches a screen corner hugs that corner, and any other tile is centred. A small weather tile shows the icon, temperature and condition on one line each, and the rest once the tile is wide enough.
+- **Counts to**, for the Countdown widget: a **Label**, a **Date** and an optional **Time**, or **From a calendar event** to take them from an upcoming event (the widget then follows the event if it moves; typing a date drops the link), and **More dates** for further dates, each a label and a date. **Show hours under a day**, with a time set, counts the last day in hours and minutes. See [Countdown](#countdown).
 - **Grid**, for the calendar: the strength of its grid lines and a background colour for its cells.
 - **Stays when idle**: on, the widget stays when the screen is idle as the dashboard, quieter; off, it fades. The canvas shows the same as **Stays** or **Fades** when it draws the screen idle. The photo frame has its own arrangement, so its widgets have no such switch.
 - **Hide when empty**: Prism doesn't draw the widget while it has nothing to show (no open tasks, no messages, an empty shopping list, no birthdays coming up, no meals planned) and brings it back when something arrives. Its space stays blank, so nothing else moves. It is on by default on the photo frame and on the dashboard, quieter, when idle, and off by default on a dashboard in use. Clock, Weather, Calendar, Photos and Travel always have something to show, so they don't have this option. In the editor the widget always shows, marked **Empty: hidden** when the live screen leaves it out.
 - **Hide first on a small screen**: leaves the widget out on a screen below about three quarters of the design size, so the others have room.
 
+### Sun arc
+
+The Sun arc widget draws today as the sun's path, the same arc Glance can show: the sun where it is now, and each of today's timed events as a bead on the path, with the ones still ahead labelled. Sunrise and sunset come from the weather. Add it in **More > Edit layout > Widgets**; the arc fills whatever size you give the widget.
+
+### WiFi
+
+The WiFi widget shows a QR code that joins the household's WiFi network when a phone's camera scans it, with the network's name under it, for a guest network on a wall display. It uses the network saved in **Settings > Babysitter Info**, so there is nothing to enter again, and it shows the name but never the password in words. Add it in **More > Edit layout > Widgets**. With no network set up it shows a note saying where to add one, and **Hide when empty** hides it.
+
+Anyone who can see the screen can scan the code and join the network, so put a guest network on it, and keep your main one off the wall.
+
+### Countdown
+
+The Countdown widget shows one big number for its nearest date, and any other dates as rows under it, dates already passed last. The number is the days until a date, such as *12 days until Vacation*, or, once the date has passed, the days since it, such as *3 days since the last haircut*. On the day it says **Today!**. Days are counted in the household time zone and turn over at local midnight. Set it up in **More > Edit layout > Widgets** under **Counts to** (see [Widget properties](#widget-properties)). With no date set it shows an empty state, so **Hide when empty** applies. On a phone it is a card or tile like the others, and **More > This phone > Cards** shows or hides it.
+
+To count down to an event, open the event's sheet and choose **Count down to this**. The Countdown on the dashboard this screen shows then counts to the event too, as one more date if it already counts to something (it follows the event if it moves, and an event already there is not added twice). A dashboard with no Countdown gets one in a free place. Where no dashboard is in use, such as on the Calendar page or a phone, the household's default dashboard is changed. Changing a dashboard takes a parent's PIN.
+
 ### Preview mode
 
 Press **Ctrl+Shift+M** to hide the editor's controls for a moment and see the board as it will really look. Click **Exit Preview** to go back. **Show Nav** and **Hide Nav** let you check it with and without the dock, which helps when tuning a layout for a wall display.
 
-Each screen chooses how its dock behaves on a dashboard with **Auto-hide navigation**, in More > Edit layout > Screen > Advanced. On, the dock tucks behind a small **Menu** tab on the bottom edge and comes back with a tap. Off, it stays on screen and the dashboard ends above it.
+Each screen chooses how its dock behaves on a dashboard with **Auto-hide navigation**, in More > Edit layout > Screen > Advanced. On, the dock is out of sight. A tap anywhere brings up a small **Menu** tab on the bottom edge and presses nothing else; a tap on the tab, or pulling it up, brings the dock up as a drawer. The tab goes after 8 quiet seconds, the dock after ten. A tap that wakes the screen from Idle, Away or Babysitter mode only wakes it. Off, it stays on screen and the dashboard ends above it.
 
 ### Photo frame arrangement
 

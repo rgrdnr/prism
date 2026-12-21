@@ -65,3 +65,46 @@ describe('putting off the birthday nudge', () => {
     expect(everything()).not.toContain('11-27');
   });
 });
+
+describe('the tasks line (#1498)', () => {
+  const task = (id: string, dueDate: string | null, completed = false) =>
+    ({ id, title: `Task ${id}`, completed, dueDate, assignedTo: null });
+
+  it('counts tasks due today or overdue, not later, undated or done ones, and a ring ticks one', () => {
+    const onTickTask = jest.fn();
+    render(<QuietLines chores={[]} lists={[]} birthdays={[]} now={NOW} onTickTask={onTickTask}
+      tasks={[task('a', '2026-11-23'), task('b', '2026-11-20'), task('c', '2026-11-24'), task('d', null), task('e', '2026-11-23', true)]} />);
+    const line = document.querySelector('[data-today-tasks]');
+    expect(line?.querySelectorAll('[data-today-task-ring]')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Complete Task b' }));
+    expect(onTickTask).toHaveBeenCalledWith('b');
+  });
+
+  it('says nothing when no task is due', () => {
+    render(<QuietLines chores={[]} lists={[]} birthdays={[]} now={NOW} tasks={[task('c', '2026-11-24')]} />);
+    expect(document.querySelector('[data-today-tasks]')).toBeNull();
+  });
+});
+
+// #1004: what is finished takes less room. Once every chore is ticked today,
+// the rings give way to one slim line.
+describe('chores done today', () => {
+  const chore = { id: 'c1', title: 'Water the plants', enabled: true };
+  it('says All done today when every chore was ticked today', () => {
+    render(<QuietLines chores={[{ ...chore, nextDue: '2026-11-24', lastCompleted: '2026-11-23T14:00:00Z' }]} lists={[]} birthdays={[]} now={NOW} />);
+    expect(document.querySelector('[data-today-chores-done]')?.textContent).toBe('All done today');
+    expect(document.querySelector('[data-today-ring]')).toBeNull();
+  });
+  it('shows rings, not the line, while a chore is left', () => {
+    render(<QuietLines chores={[
+      { ...chore, nextDue: '2026-11-24', lastCompleted: '2026-11-23T14:00:00Z' },
+      { ...chore, id: 'c2', title: 'Empty the bins', nextDue: '2026-11-23' },
+    ]} lists={[]} birthdays={[]} now={NOW} />);
+    expect(document.querySelector('[data-today-chores-done]')).toBeNull();
+    expect(document.querySelectorAll('[data-today-ring]')).toHaveLength(1);
+  });
+  it('says nothing for a chore last ticked on an earlier day', () => {
+    render(<QuietLines chores={[{ ...chore, nextDue: '2026-11-24', lastCompleted: '2026-11-20T14:00:00Z' }]} lists={[]} birthdays={[]} now={NOW} />);
+    expect(document.querySelector('[data-today-chores-done]')).toBeNull();
+  });
+});

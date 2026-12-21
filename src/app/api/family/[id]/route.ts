@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireSettingsPin } from '@/lib/auth/settingsAuth';
 import { isEmail } from '@/lib/utils/isEmail';
 import { requireAuth, requireRole, type AuthResult } from '@/lib/auth';
 import { db } from '@/lib/db/client';
@@ -9,11 +10,13 @@ import { invalidateEntity } from '@/lib/cache/cacheKeys';
 import { logActivity } from '@/lib/services/auditLog';
 import { logError } from '@/lib/utils/logError';
 import { describePin, isPinKind, lengthAllowed, lengthBounds, pinMatches, pinNoun, type PinKind } from '@/lib/auth/pinKind';
-import { isSetupComplete } from '@/lib/setup';
+import { setupWindowOpen } from '@/lib/setup';
 import { parentCanResetPin } from '@/lib/auth/pinReset';
 import { revokeApiTokensOf } from '@/lib/auth/apiTokens';
 import { isHexColor } from '@/lib/constants/memberColors';
 import { cookies } from 'next/headers';
+import { AVATAR_URL_ERROR, isMemberAvatarUrl } from '@/lib/constants/memberAvatar';
+import { loginCaller, attemptStoreDown, logFailedPin } from '@/lib/auth/loginCaller';
 import {
   invalidateAllUserSessions,
   revokeOtherSessions,
@@ -21,6 +24,41 @@ import {
   recordFailedLogin,
   clearLoginAttempts,
 } from '@/lib/auth/session';
+
+/**
+ * Check a member's own PIN, given as `given`, counting a wrong one against
+ * that member's sign-in lockout as the login pad does (#1221). Returns the
+ * refusal to send, or null when it matches.
+ */
+async function checkMemberPin(
+  request: NextRequest,
+  member: { id: string; name: string; pin: string | null; pinKind: string | null },
+  given: unknown,
+  wrongMessage: string,
+  where: string,
+): Promise<NextResponse | null> {
+  if (!member.pin) return null;
+  const caller = loginCaller(request);
+  const reservation = await reserveLoginAttempt(member.id, caller);
+  if (!reservation.allowed && 'unavailable' in reservation) return attemptStoreDown();
+  if (!reservation.allowed) {
+    return NextResponse.json(
+      { error: 'Too many failed attempts. Please try again later.', lockedOut: true, retryAfter: reservation.retryAfter },
+      { status: 403 }
+    );
+  }
+  // A passcode is stored lowercase (#1197), as the login pad sends it.
+  const pin = typeof given === 'string'
+    ? (member.pinKind === 'passcode' ? given.toLowerCase() : given)
+    : '';
+  if (!(await bcrypt.compare(pin, member.pin))) {
+    const { remainingAttempts } = await recordFailedLogin(member.id, reservation.count, caller);
+    logFailedPin(member, caller, where);
+    return NextResponse.json({ error: wrongMessage, remainingAttempts }, { status: 401 });
+  }
+  await clearLoginAttempts(member.id, caller);
+  return null;
+}
 
 export async function GET(
   request: NextRequest,
@@ -90,7 +128,9 @@ export async function PATCH(
     // (typo'd name, wrong color/role/PIN) on a member it just created — all
     // before any session exists to authenticate as. Once setup is complete
     // this path is unreachable and normal auth is enforced as before.
-    const allowUnauthedSetup = !(await isSetupComplete());
+    const setupOpen = await setupWindowOpen();
+    if (setupOpen instanceof NextResponse) return setupOpen;
+    const allowUnauthedSetup = setupOpen;
     if (!allowUnauthedSetup) return authResult;
   } else {
     auth = authResult;
@@ -108,6 +148,8 @@ export async function PATCH(
       if (!editingSelf || changingRole) {
         const forbidden = requireRole(auth, 'canManageUsers');
         if (forbidden) return forbidden;
+        const pinGate = await requireSettingsPin(auth);
+        if (pinGate) return pinGate;
       }
     }
 
@@ -156,6 +198,34 @@ export async function PATCH(
       updates.role = body.role;
     }
 
+    // A parent given another role (#1529). Not during the setup window, where
+    // the wizard is still building the family.
+    const demotingParent = auth !== null && currentMember.role === 'parent'
+      && updates.role !== undefined && updates.role !== 'parent';
+    if (demotingParent) {
+      // Someone must stay able to reach Settings.
+      const parents = await db.select({ id: users.id }).from(users).where(eq(users.role, 'parent'));
+      if (parents.length <= 1) {
+        return NextResponse.json(
+          { error: 'The last parent cannot be given another role. Make someone else a parent first.', lastParent: true },
+          { status: 409 }
+        );
+      }
+      // One parent cannot quietly demote another: that parent's own PIN is
+      // needed, as it is to change their PIN. An API token is a credential of
+      // its own and is not asked.
+      if (auth && auth.userId !== id && auth.scopes === undefined && currentMember.pin) {
+        if (!body.currentPin) {
+          return NextResponse.json(
+            { error: `${currentMember.name}'s PIN is needed to change their role`, memberPinRequired: true },
+            { status: 400 }
+          );
+        }
+        const refused = await checkMemberPin(request, currentMember, body.currentPin, `That is not ${currentMember.name}'s PIN`, 'role change');
+        if (refused) return refused;
+      }
+    }
+
     // The colour lands in style attributes all over the app, so anything that
     // is not exactly #RRGGBB is refused rather than dropped without a word.
     if (body.color !== undefined) {
@@ -179,6 +249,10 @@ export async function PATCH(
     }
 
     if (body.avatarUrl !== undefined) {
+      // The value already stored is sent back by the editor as it is.
+      if (body.avatarUrl !== currentMember.avatarUrl && !isMemberAvatarUrl(body.avatarUrl)) {
+        return NextResponse.json({ error: AVATAR_URL_ERROR }, { status: 400 });
+      }
       updates.avatarUrl = body.avatarUrl || null;
     }
 
@@ -260,26 +334,8 @@ export async function PATCH(
         // Verify current PIN. A wrong guess counts against the member's
         // sign-in lockout, the same as at the login pad (#1221), so this is
         // not a way around the attempt limit.
-        const reservation = await reserveLoginAttempt(currentMember.id);
-        if (!reservation.allowed) {
-          return NextResponse.json(
-            { error: 'Too many failed attempts. Please try again later.', lockedOut: true, retryAfter: reservation.retryAfter },
-            { status: 403 }
-          );
-        }
-        // A passcode is stored lowercase (#1197), as the login pad sends it.
-        const currentPin = typeof body.currentPin === 'string'
-          ? (currentMember.pinKind === 'passcode' ? body.currentPin.toLowerCase() : body.currentPin)
-          : '';
-        const isPinValid = await bcrypt.compare(currentPin, currentMember.pin);
-        if (!isPinValid) {
-          const { remainingAttempts } = await recordFailedLogin(currentMember.id, reservation.count);
-          return NextResponse.json(
-            { error: 'Current PIN is incorrect', remainingAttempts },
-            { status: 401 }
-          );
-        }
-        await clearLoginAttempts(currentMember.id);
+        const refused = await checkMemberPin(request, currentMember, body.currentPin, 'Current PIN is incorrect', 'PIN change');
+        if (refused) return refused;
       }
 
       // Validate and hash new PIN — must match this member's own configured
@@ -402,12 +458,16 @@ export async function DELETE(
     // Bootstrap exception mirroring PATCH above — lets the setup wizard
     // remove a member it just added, before any session exists. Unreachable
     // once setup is complete.
-    const allowUnauthedSetup = !(await isSetupComplete());
+    const setupOpen = await setupWindowOpen();
+    if (setupOpen instanceof NextResponse) return setupOpen;
+    const allowUnauthedSetup = setupOpen;
     if (!allowUnauthedSetup) return authResult;
   } else {
     auth = authResult;
     const forbidden = requireRole(auth, 'canManageUsers');
     if (forbidden) return forbidden;
+    const pinGate = await requireSettingsPin(auth);
+    if (pinGate) return pinGate;
   }
 
   try {

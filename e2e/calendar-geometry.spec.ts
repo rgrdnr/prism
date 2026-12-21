@@ -1,4 +1,4 @@
-import { test, expect, type Page, type TestInfo, type BrowserType } from '@playwright/test';
+import { test, expect, type Page, type TestInfo, type BrowserType } from './helpers/test';
 import { getSeededParentId } from './helpers/auth';
 import { waitForQuiet } from './helpers/network';
 import { runSQL } from './helpers/reset';
@@ -465,11 +465,14 @@ test.describe('3 Months folds a busy day', () => {
     // is the same on every run, and the busy day (a day of the middle mini
     // month, the quietest there) holds only this test's six events (#1414).
     // 1080p on farMidMonth(), a six-week month: the case seen folding there.
-    // 720p on April 2031, a five-week month whichever day the week starts on:
-    // a six-week month at 720p leaves a day no room for even the "+N" row.
+    // 720p on April 2031, a five-week month whichever day the week starts on,
+    // where "+N" sits under the events; and on farMidMonth() again, where a
+    // six-week month leaves a day no room for the "+N" row, so it goes beside
+    // the day number (#1443).
     const cases = [
       { width: 1920, height: 1080, T: farMidMonth() },
       { width: 1280, height: 720, T: new Date(Date.UTC(2031, 3, 15, 12)) },
+      { width: 1280, height: 720, T: farMidMonth() },
     ];
     const created: string[] = [];
     try {
@@ -516,13 +519,32 @@ test.describe('3 Months folds a busy day', () => {
             gap: trigger?.parentElement?.parentElement ? parseFloat(getComputedStyle(trigger.parentElement.parentElement).rowGap) || 0 : 0,
             spill: [...chips, ...(t ? [t] : [])].filter((c) => c.bottom > r.bottom + 0.5 || c.right > r.right + 0.5).length,
             free: t && list ? list.bottom - t.bottom : 0,
+            // Clipped: cut off by a box between it and the cell that hides
+            // overflow, as the day's list did at 720p in a six-week month (#1443).
+            clipped: (() => {
+              if (!t) return false;
+              for (let el = trigger!.parentElement; el && el !== cell; el = el.parentElement) {
+                const cs = getComputedStyle(el);
+                if (cs.overflowY === 'visible' && cs.overflowX === 'visible') continue;
+                const b = el.getBoundingClientRect();
+                if (t.top < b.top - 0.5 || t.bottom > b.bottom + 0.5 || t.left < b.left - 0.5 || t.right > b.right + 0.5) return true;
+              }
+              return false;
+            })(),
+            // The day number is the first thing in the cell's date row.
+            onNumber: (() => {
+              const n = cell.querySelector('span')?.getBoundingClientRect();
+              return !!(t && n && t.left < n.right - 0.5 && n.left < t.right - 0.5 && t.top < n.bottom - 0.5 && n.top < t.bottom - 0.5);
+            })(),
           };
         });
-        const at = `${width}x${height}`;
+        const at = `${width}x${height} in ${T.toISOString().slice(0, 7)}`;
         expect(box.label, `${at}: a busy day folds into +N`).toMatch(/^\+\d+$/);
         expect(box.name, `${at}: the short label keeps its full accessible name`).toMatch(/\d/);
         expect(box.triggerFont, `${at}: +N at the floor`).toBeGreaterThanOrEqual(13.95);
         expect(box.spill, `${at}: nothing drawn past the cell`).toBe(0);
+        expect(box.clipped, `${at}: "+N" is not cut off`).toBe(false);
+        expect(box.onNumber, `${at}: "+N" does not cover the day number`).toBe(false);
         // Shown plus folded is every event that day: only the six added, the
         // case that folded with room to spare (#1414).
         expect(box.chips + Number(box.label!.slice(1)), `${at}: premise: the day holds only this test's events`).toBe(6);
@@ -713,7 +735,8 @@ test.describe('agenda widget starts at the next event', () => {
     const created: string[] = [];
     const layout = await (await page.request.post('/api/layouts', {
       data: { name: `Agenda next e2e ${Date.now()}`, widgets: [
-        { i: 'calendar', x: 0, y: 0, w: 12, h: 10, visible: true },
+        // See-through (#1550): the pinned day heading has no band of its own.
+        { i: 'calendar', x: 0, y: 0, w: 12, h: 10, visible: true, backgroundColor: 'transparent' },
         { i: 'clock', x: 12, y: 0, w: 36, h: 32, visible: true },
         { i: 'messages', x: 0, y: 10, w: 12, h: 22, visible: true },
       ] },
@@ -737,19 +760,34 @@ test.describe('agenda widget starts at the next event', () => {
 
       // The top row: the other project's twin may sit level with ours, so
       // read which row is at the top rather than assume it is ours.
+      // The day heading is pinned (#1509): rows start below it.
       const top = () => list.evaluate((el) => {
         const box = el.getBoundingClientRect();
-        const rows = [...el.querySelectorAll('[data-scroll-anchor]:not([data-scroll-anchor^="day-"])')];
-        const first = rows.find((r) => r.getBoundingClientRect().bottom > box.top + 1);
-        return first ? { text: first.textContent ?? '', offset: Math.abs(first.getBoundingClientRect().top - box.top) } : null;
+        const pin = [...el.querySelectorAll('[data-agenda-day-pin]')].find((p) => Math.abs(p.getBoundingClientRect().top - box.top) <= 1);
+        const edge = pin ? pin.getBoundingClientRect().bottom : box.top;
+        const rows = [...el.querySelectorAll('[data-scroll-anchor]:not([data-scroll-anchor^="day-"])')].filter((r) => !r.closest('[data-agenda-day-pin]'));
+        const first = rows.find((r) => r.getBoundingClientRect().bottom > edge + 1);
+        return first ? { text: first.textContent ?? '', offset: Math.abs(first.getBoundingClientRect().top - edge), pinned: pin?.textContent ?? '' } : null;
       });
       const size = await list.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
       expect(size.scroll, 'premise: the list is longer than the widget').toBeGreaterThan(size.client);
       await expect.poll(async () => (await top())?.offset ?? 99, 'a row sits exactly at the top').toBeLessThanOrEqual(1);
-      expect((await top())?.text, 'the event in progress is the top row').toContain('Agenda e2e now');
+      expect((await top())?.text, 'one ended event is the top row, below the heading').toContain('Agenda e2e past 5');
+      expect((await top())?.pinned, 'the day heading is pinned at the top').toMatch(/\d/);
+      // Rows pass under the pinned heading: it takes the card's glass, so they
+      // do not show through (#1550). The alpha of its computed background.
+      const pinAlpha = () => list.evaluate((el) => {
+        const pin = el.querySelector<HTMLElement>('[data-agenda-day-pin]')!;
+        const m = getComputedStyle(pin).backgroundColor.match(/[\d.]+/g)!.map(Number);
+        return m.length > 3 ? m[3]! : 1;
+      });
+      expect(await pinAlpha(), 'scrolled: the heading hides the rows under it').toBeGreaterThan(0.5);
+      const listBox = await list.boundingBox();
+      const nowBox = await row('Agenda e2e now').boundingBox();
+      expect(nowBox!.y + nowBox!.height, 'the event in progress is in view').toBeLessThanOrEqual(listBox!.y + listBox!.height + 1);
 
       // Past events: dimmed, above the top, reached by scrolling up.
-      const past = row('Agenda e2e past 5');
+      const past = row('Agenda e2e past 4');
       await expect(past).toHaveAttribute('data-ended', 'true');
       expect(Number(await past.evaluate((el) => getComputedStyle(el).opacity))).toBeLessThan(1);
       const offset = (r: ReturnType<typeof row>) => r.evaluate((el) =>
@@ -758,19 +796,20 @@ test.describe('agenda widget starts at the next event', () => {
       await list.hover();
       await page.mouse.wheel(0, -3000);
       await expect.poll(() => list.evaluate((el) => el.scrollTop), 'scrolled to the top').toBe(0);
+      await expect.poll(pinAlpha, 'at the top: the heading has no band on a see-through card').toBe(0);
       expect(await offset(row('Agenda e2e past 1'))).toBeGreaterThanOrEqual(0);
 
       // Held while it was just used; back at the next event after the quiet spell.
       await page.clock.runFor(15_000);
       expect(await list.evaluate((el) => el.scrollTop), 'not moved while recently touched').toBe(0);
       await page.clock.runFor(20_000);
-      await expect.poll(async () => (await top())?.text ?? '', 'back at the next event').toContain('Agenda e2e now');
+      await expect.poll(async () => (await top())?.text ?? '', 'back at the next event').toContain('Agenda e2e past 5');
 
       // 12:25: the event in progress has ended; the next one moves to the top.
       await page.clock.fastForward('25:00');
       await page.clock.runFor(31_000);
       await expect(row('Agenda e2e now')).toHaveAttribute('data-ended', 'true');
-      await expect.poll(async () => (await top())?.text ?? '', 'the next event follows').toContain('Agenda e2e later 1');
+      await expect.poll(async () => (await top())?.text ?? '', 'the next event follows').toContain('Agenda e2e now');
       expect((await top())?.offset).toBeLessThanOrEqual(1);
     } finally {
       for (const id of created) await page.request.delete(`/api/events/${id}`);

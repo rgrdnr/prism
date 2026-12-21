@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import { test, expect, type APIRequestContext } from './helpers/test';
 import { getSeededParentId } from './helpers/auth';
 
 /**
@@ -31,12 +31,21 @@ test.describe('everyday jobs without a PIN', () => {
   test('a signed-out wall ticks a chore with one tap and can undo it', async ({ page, browser }) => {
     const parentId = getSeededParentId();
     expect((await page.request.post('/api/auth/login', { data: { userId: parentId, pin: PIN } })).ok()).toBe(true);
+    // Writes to the security setting, members and tokens need the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: parentId, pin: PIN } })).ok()).toBe(true);
     const parent = page.request;
     const settingsRes = await (await parent.get('/api/settings')).json();
     const original = settingsRes?.security ?? settingsRes?.settings?.security ?? {};
     const layout = await (await parent.post('/api/layouts', { data: { name: `Wall tick e2e ${Date.now()}`, widgets: [{ i: 'chores', x: 0, y: 0, w: 48, h: 27 }] } })).json();
     const wallContext = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
     const screenId = await nameThisScreen(wallContext.request, parentId, `Wall tick e2e ${Date.now()}`);
+    // Its own chore, due long ago so it sorts first. The widget shows the 8
+    // due soonest, and when other tests had ticked those (a chore that needs
+    // approval then reads "Approve", not "Complete"), there was none to tap.
+    // Assigned, so the tap lands without first asking who did it.
+    const chore = await (await parent.post('/api/chores', {
+      data: { title: `Wall tick chore ${Date.now()}`, category: 'other', frequency: 'daily', requiresApproval: false, pointValue: 1, createdBy: parentId, assignedTo: parentId, nextDue: '2020-01-01' },
+    })).json();
     const completions = async (choreId: string) => {
       const res = await (await parent.get('/api/chores/completions?days=2&limit=100')).json();
       return ((res.completions ?? res) as Array<{ choreId: string }>).filter((c) => c.choreId === choreId).length;
@@ -45,11 +54,8 @@ test.describe('everyday jobs without a PIN', () => {
       await parent.patch('/api/settings', { data: { key: 'security', value: { ...original, requirePinForEveryChange: false } } });
       const wall = await wallContext.newPage();
       await wall.goto(`/d/${layout.slug}`);
-      const tick = wall.locator('[aria-label^="Complete "]').first();
+      const tick = wall.locator(`[aria-label="Complete ${chore.title}"]`);
       await tick.waitFor({ timeout: 60_000 });
-      const title = (await tick.getAttribute('aria-label'))!.replace(/^Complete /, '');
-      const chores = await (await parent.get('/api/chores')).json();
-      const chore = (chores.chores ?? chores).find((c: { title: string }) => c.title === title);
       const before = await completions(chore.id);
 
       await tick.click();
@@ -68,6 +74,7 @@ test.describe('everyday jobs without a PIN', () => {
       await parent.patch('/api/settings', { data: { key: 'security', value: original } });
       await parent.delete(`/api/layouts/${layout.id}`);
       await parent.delete(`/api/displays/${screenId}`);
+      await parent.delete(`/api/chores/${chore.id}`);
       await wallContext.close();
     }
   });
@@ -77,6 +84,8 @@ test.describe('everyday jobs without a PIN', () => {
     const parentId = getSeededParentId();
     const login = await page.request.post('/api/auth/login', { data: { userId: parentId, pin: PIN } });
     expect(login.ok(), 'precondition: login must succeed').toBe(true);
+    // Writes to the security setting, members and tokens need the Settings PIN (#1529).
+    expect((await page.request.post('/api/auth/verify-pin', { data: { userId: parentId, pin: PIN } })).ok()).toBe(true);
     const parent = page.request;
     const wall: APIRequestContext = await playwright.request.newContext({ baseURL: info.project.use.baseURL });
     const stranger: APIRequestContext = await playwright.request.newContext({ baseURL: info.project.use.baseURL });

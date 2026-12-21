@@ -5,7 +5,8 @@ import { users } from '@/lib/db/schema';
 import { memberOrder } from '@/lib/db/memberOrder';
 import { eq } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
-import { createSession, isLoginLockedOut, reserveLoginAttempt, recordFailedLogin, clearLoginAttempts } from '@/lib/auth/session';
+import { loginCaller, attemptStoreDown, logFailedPin } from '@/lib/auth/loginCaller';
+import { createSession, validateSession, isLoginLockedOut, reserveLoginAttempt, recordFailedLogin, clearLoginAttempts } from '@/lib/auth/session';
 import { setSettingsVerified } from '@/lib/auth/settingsAuth';
 import { logActivity } from '@/lib/services/auditLog';
 import { logError } from '@/lib/utils/logError';
@@ -20,6 +21,7 @@ function requestIsSecure(req: NextRequest): boolean {
 }
 
 export async function POST(request: NextRequest) {
+  const caller = loginCaller(request);
   try {
     const body = await request.json();
     const { userId, memberIndex, pin } = body;
@@ -35,7 +37,8 @@ export async function POST(request: NextRequest) {
     let user: { id: string; name: string; role: string; color: string; avatarUrl: string | null; pin: string | null } | undefined;
 
     if (userId) {
-      const lockoutStatus = await isLoginLockedOut(userId);
+      const lockoutStatus = await isLoginLockedOut(userId, caller);
+      if (lockoutStatus.unavailable) return attemptStoreDown();
       if (lockoutStatus.lockedOut) {
         return NextResponse.json(
           { error: 'Too many failed attempts. Please try again later.', lockedOut: true, retryAfter: lockoutStatus.retryAfter },
@@ -54,7 +57,8 @@ export async function POST(request: NextRequest) {
         .orderBy(...memberOrder);
       user = allUsers[index];
       if (user) {
-        const lockoutStatus = await isLoginLockedOut(user.id);
+        const lockoutStatus = await isLoginLockedOut(user.id, caller);
+        if (lockoutStatus.unavailable) return attemptStoreDown();
         if (lockoutStatus.lockedOut) {
           return NextResponse.json(
             { error: 'Too many failed attempts. Please try again later.', lockedOut: true, retryAfter: lockoutStatus.retryAfter },
@@ -85,7 +89,8 @@ export async function POST(request: NextRequest) {
 
     // Count the attempt before the slow compare, so parallel guesses cannot
     // all slip past the lockout check (#809).
-    const reservation = await reserveLoginAttempt(user.id);
+    const reservation = await reserveLoginAttempt(user.id, caller);
+    if (!reservation.allowed && 'unavailable' in reservation) return attemptStoreDown();
     if (!reservation.allowed) {
       return NextResponse.json(
         { error: 'Too many failed attempts. Please try again later.', lockedOut: true, retryAfter: reservation.retryAfter },
@@ -96,7 +101,8 @@ export async function POST(request: NextRequest) {
     const isValidPin = await bcrypt.compare(pin, user.pin);
 
     if (!isValidPin) {
-      const { remainingAttempts } = await recordFailedLogin(user.id, reservation.count);
+      const { remainingAttempts } = await recordFailedLogin(user.id, reservation.count, caller);
+      logFailedPin(user, caller, 'parent PIN check');
       return NextResponse.json(
         { error: 'Invalid PIN', remainingAttempts },
         { status: 401 }
@@ -104,10 +110,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Clear failed attempts on success
-    await clearLoginAttempts(user.id);
+    await clearLoginAttempts(user.id, caller);
 
     const cookieStore = await cookies();
     let sessionToken = cookieStore.get('prism_session')?.value;
+
+    // Only this parent's own live session is marked (#1529). Anything else in
+    // the cookie (expired, revoked, or someone else's) is replaced by a new
+    // session for the parent who entered the PIN.
+    if (sessionToken) {
+      const current = await validateSession(sessionToken);
+      if (!current.ok || current.session.userId !== user.id) sessionToken = undefined;
+    }
 
     // If no app session exists, create one so the login carries over
     if (!sessionToken) {

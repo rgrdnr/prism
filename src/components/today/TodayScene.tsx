@@ -27,14 +27,20 @@ import { SunArc } from './SunArc';
 import { TodayList } from './TodayList';
 import { ComingDays } from './ComingDays';
 import { QuietLines } from './QuietLines';
-import type { BirthdayLike, ChoreLike } from '@/lib/today/quietLines';
+import type { BirthdayLike, ChoreLike, TaskLike } from '@/lib/today/quietLines';
 
 /** The parts a Today layout can show, by widget id. */
-export const TODAY_PARTS = ['clock', 'weather', 'calendar', 'birthdays', 'chores', 'shopping'] as const;
+export const TODAY_PARTS = ['clock', 'weather', 'calendar', 'birthdays', 'chores', 'shopping', 'tasks'] as const;
 
 export function isPartShown(parts: WidgetConfig[], id: string): boolean {
   const part = parts.find((p) => p.i === id);
   return !!part && part.visible !== false;
+}
+
+/** The shopping list Glance counts, chosen in its Widgets sheet (#1497). */
+export function shoppingListId(parts: WidgetConfig[]): string | undefined {
+  const id = parts.find((p) => p.i === 'shopping')?.settings?.listId;
+  return typeof id === 'string' && id ? id : undefined;
 }
 
 /** Whether a part stays on screen while the wall is idle (#927). */
@@ -78,9 +84,11 @@ export function TodayScene({
   /** Chores, the shopping list and birthdays, for the quiet lines (#911). */
   household?: {
     chores: ChoreLike[];
+    tasks?: TaskLike[];
     lists: Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>;
     birthdays: BirthdayLike[];
     onTickChore?: (choreId: string) => void;
+    onTickTask?: (taskId: string) => void;
     onAddShopping?: () => void;
   };
   /**
@@ -221,9 +229,12 @@ export function TodayScene({
           <QuietLines
             chores={isPartShown(parts, 'chores') && (!idle || staysIdle(parts, 'chores')) ? household.chores : []}
             lists={isPartShown(parts, 'shopping') && (!idle || staysIdle(parts, 'shopping')) ? household.lists : []}
+            listId={shoppingListId(parts)}
             birthdays={isPartShown(parts, 'birthdays') && (!idle || staysIdle(parts, 'birthdays')) ? household.birthdays : []}
             now={now}
             onTickChore={household.onTickChore}
+            tasks={isPartShown(parts, 'tasks') && (!idle || staysIdle(parts, 'tasks')) ? household.tasks : []}
+            onTickTask={household.onTickTask}
             onAddShopping={household.onAddShopping}
           />
         </div>

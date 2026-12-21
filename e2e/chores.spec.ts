@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers/test';
 import { loginViaAPI, logout, getFirstParent, FamilyMember } from './helpers/auth';
 import { resetChoreCompletions } from './helpers/reset';
 import { waitForQuiet } from './helpers/network';
@@ -53,8 +53,8 @@ test.describe('Chores', () => {
 
     await historyBtn.click();
 
-    // Should show "Recent Completions" heading
-    const historyHeading = page.getByText(/Recent Completions|Completion History/i);
+    // Should show the History heading (#1185 renamed it from "Recent Completions")
+    const historyHeading = page.getByText(/History, last 14 days/i);
     await expect(historyHeading).toBeVisible({ timeout: 5000 });
   });
 

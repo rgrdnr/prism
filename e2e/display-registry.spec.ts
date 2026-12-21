@@ -6,7 +6,7 @@
  * the cookies are really separate: only the wall carries the display cookie.
  * Runs against a fresh-seeded database only (it adds and removes a row).
  */
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page } from './helpers/test';
 import { getFirstParent, getSeededParentId, verifySettingsPinViaAPI } from './helpers/auth';
 import { deleteLayout } from './helpers/cleanup';
 import { nameThisScreen } from './helpers/nameScreen';
@@ -374,7 +374,9 @@ test.describe('Time-of-day layouts', () => {
       });
       await wall.clock.install({ time: start - 90_000 });
       await wall.goto('/');
-      const cell = (id: string) => wall.locator(`[data-widget="${id}"]`);
+      // The dashboard's own cells: an idle screen at night also shows its
+      // clock in a corner (data-corner), which is not the one that moves.
+      const cell = (id: string) => wall.locator(`[data-widget="${id}"]:not([data-corner])`);
       await expect(cell('shopping')).toBeVisible({ timeout: 60_000 });
       const before = await cell('clock').boundingBox();
       const weatherBefore = await cell('weather').boundingBox();

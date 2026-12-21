@@ -8,7 +8,7 @@
  * Manage's category rows (rename, emoji, show, remove, Add category).
  */
 import React from 'react';
-import { render, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { render, fireEvent, screen, waitFor, within, act } from '@testing-library/react';
 import type { ShoppingItem, ShoppingList } from '@/types';
 
 const mockToggle = jest.fn();
@@ -20,16 +20,19 @@ const items: ShoppingItem[] = [
   { id: 'i3', listId: 'l1', name: 'Rye bread', category: 'bakery', checked: true, createdAt: '2026-01-01' },
 ];
 let mockShowChecked = true;
+let mockLoading = false;
+let mockPageAdd: (() => void) | null = null;
 const list = { id: 'l1', name: 'Weekend groceries', sortOrder: 0, createdAt: '2026-01-01', items } as ShoppingList;
 const categories = [
   { id: 'produce', name: 'Produce', emoji: '🥬', color: '#22C55E' },
   { id: 'dairy', name: 'Dairy', emoji: '🥛', color: '#3B82F6' },
 ];
 
+const mockAddItem = jest.fn(async (..._args: unknown[]) => ({}));
 jest.mock('../useShoppingViewData', () => ({
   useShoppingViewData: () => ({
-    lists: [list], loading: false, error: null, refreshLists: jest.fn(), familyMembers: [],
-    requireAuth: jest.fn(), apiAddItem: jest.fn(),
+    lists: [list], loading: mockLoading, error: null, refreshLists: jest.fn(), familyMembers: [],
+    requireAuth: jest.fn(), apiAddItem: (...a: unknown[]) => mockAddItem(...a),
     activeListId: 'l1', setActiveListId: jest.fn(),
     showChecked: mockShowChecked, setShowChecked: jest.fn(),
     showAddItemModal: false, setShowAddItemModal: jest.fn(),
@@ -65,9 +68,10 @@ jest.mock('../useShoppingCrudHandlers', () => ({
   }),
 }));
 // A phone: Shopping mode is in the page's menu, as in the report.
-jest.mock('@/lib/hooks/useIsMobile', () => ({ useIsMobile: () => true }));
+let mockIsMobile = true;
+jest.mock('@/lib/hooks/useIsMobile', () => ({ useIsMobile: () => mockIsMobile }));
 jest.mock('@/lib/hooks/useSwipeNavigation', () => ({ useSwipeNavigation: () => undefined }));
-jest.mock('@/lib/hooks/usePageAdd', () => ({ usePageAdd: () => {} }));
+jest.mock('@/lib/hooks/usePageAdd', () => ({ usePageAdd: (_label: string, run: () => void) => { mockPageAdd = run; } }));
 jest.mock('@/lib/hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: jest.fn(), dialogProps: {} }) }));
 jest.mock('@/components/ui/confirm-dialog', () => ({ ConfirmDialog: () => null }));
 jest.mock('@/components/ui/use-toast', () => ({ toast: jest.fn() }));
@@ -90,7 +94,7 @@ jest.mock('@/app/shopping/KrogerCartModal', () => ({ KrogerCartModal: () => null
 
 import { ShoppingView } from '../ShoppingView';
 
-beforeEach(() => { jest.clearAllMocks(); mockShowChecked = true; });
+beforeEach(() => { jest.clearAllMocks(); mockIsMobile = true; mockShowChecked = true; mockLoading = false; mockPageAdd = null; });
 
 function expectTheListToShopFrom(container: HTMLElement) {
   const calm = container.querySelector<HTMLElement>('[data-shopping-calm]');
@@ -154,5 +158,63 @@ describe('Hide Checked Items', () => {
     expect(screen.queryByText(/Checked off/)).toBeNull();
     // The items still to buy stay.
     expect(screen.getByText('Pears')).toBeTruthy();
+  });
+});
+
+describe("the phone's round Add (#1434)", () => {
+  it('tapped while the lists are loading, focuses the add field once the list is there', () => {
+    mockLoading = true;
+    const { container, rerender } = render(<ShoppingView />);
+    expect(container.querySelector('[data-shopping-add]')).toBeNull();
+    act(() => mockPageAdd!());
+
+    mockLoading = false;
+    rerender(<ShoppingView />);
+    const field = container.querySelector('[data-shopping-add]');
+    expect(field).not.toBeNull();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('tapped in Manage, leaves Manage and focuses the add field', () => {
+    const { container } = render(<ShoppingView />);
+    fireEvent.click(container.querySelector<HTMLElement>('[data-shopping-manage]')!);
+    expect(container.querySelector('[data-shopping-add]')).toBeNull();
+    act(() => mockPageAdd!());
+    expect(container.querySelector('[data-shopping-manage-view]')).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('[data-shopping-add]'));
+  });
+
+  it('asks once: a later render does not pull focus back to the field', () => {
+    mockLoading = true;
+    const { container, rerender } = render(<ShoppingView />);
+    act(() => mockPageAdd!());
+    mockLoading = false;
+    rerender(<ShoppingView />);
+    (document.activeElement as HTMLElement).blur();
+    rerender(<ShoppingView />);
+    expect(document.activeElement).not.toBe(container.querySelector('[data-shopping-add]'));
+  });
+});
+
+describe('the list pills on a wide screen', () => {
+  it('count only the items still to buy, not the checked-off ones', () => {
+    mockIsMobile = false;
+    const { container } = render(<ShoppingView />);
+    const pill = container.querySelector<HTMLElement>('[data-shopping-list-pill]')!;
+    // Three items, one checked off: two left to buy.
+    expect(pill.textContent).toBe('Weekend groceries2');
+  });
+});
+
+describe('Adding an item (#1585)', () => {
+  it('has an Add button to tap, so adding does not need the keyboard Enter', async () => {
+    const { container } = render(<ShoppingView />);
+    const field = container.querySelector<HTMLInputElement>('[data-shopping-add]')!;
+    const button = screen.getByRole('button', { name: 'Add to the list' });
+    expect(button).toHaveProperty('disabled', true);
+    fireEvent.change(field, { target: { value: 'Bread' } });
+    expect(button).toHaveProperty('disabled', false);
+    fireEvent.click(button);
+    await waitFor(() => expect(mockAddItem).toHaveBeenCalledWith('l1', { name: 'Bread', category: 'other' }));
   });
 });

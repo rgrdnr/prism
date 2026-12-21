@@ -36,15 +36,15 @@ import { WIDGET_REGISTRY } from '@/components/widgets/widgetRegistry';
 import { renderScreensaverPreview } from '@/components/screensaver/ScreensaverWidgetPreview';
 import { SCREENSAVER_WIDGET_CLASS, screensaverOutlineClass } from '@/components/screensaver/Screensaver';
 import type { WidgetConfig } from '@/lib/hooks/useLayouts';
-import { backgroundOf } from '@/lib/screenDay';
+import { backgroundOf, shufflePool } from '@/lib/screenDay';
 import type { ScreenPlan } from '@/lib/screenSwitches';
 import { loadBase } from '@/lib/displays/displaySettingsSync';
 import { screenEditLink } from '@/lib/displays/editPlace';
-import { TodayScene } from '@/components/today/TodayScene';
+import { TodayScene, shoppingListId } from '@/components/today/TodayScene';
 import { PhoneToday } from '@/components/today/PhoneToday';
 import { isBuiltInView } from '@/lib/newLook';
 import { TODAY_TEMPLATE } from '@/lib/constants/layoutTemplates';
-import type { ChoreLike } from '@/lib/today/quietLines';
+import type { ChoreLike, TaskLike } from '@/lib/today/quietLines';
 import { useEventSheet } from '@/components/calendar/useEventSheet';
 import { usePinFreeEveryday, useWhoDidIt } from './useEveryday';
 import { WidgetErrorBoundary } from '@/components/dashboard/WidgetErrorBoundary';
@@ -61,6 +61,7 @@ import { useConfirmDialog } from '@/lib/hooks/useConfirmDialog';
 import { useResetOn } from '@/lib/hooks/useResetOn';
 import { setDashboardShown, shownWhenIdle, useCalmIdle } from '@/components/screensaver/calmMode';
 import { useScreenDay } from '@/components/screensaver/useScreenDay';
+import { canvasLook } from '@/lib/ambient';
 import { usePreviewScene } from '@/components/screensaver/useScene';
 import { CanvasBackdrop, idleInk } from '@/components/screensaver/IdleBackdrop';
 import { canvasCaption, canvasDarkness, type CanvasToggles } from '@/lib/canvasScene';
@@ -157,7 +158,7 @@ export function Dashboard({
   const editHost = remoteEditHost();
   const screenId = editHost?.displayId ?? null;
   const [screenPlan, setScreenPlan] = useState<ScreenPlan | null>(
-    () => (editHost?.displayId ? { dashboardId: editHost.dashboardId, switches: editHost.switches } : null),
+    () => (editHost?.displayId ? { dashboardId: editHost.dashboardId, portraitDashboardId: editHost.portraitDashboardId ?? null, switches: editHost.switches } : null),
   );
   const changeScreenPlan = useCallback((plan: ScreenPlan) => {
     setScreenPlan(plan);
@@ -255,10 +256,9 @@ export function Dashboard({
   // the backdrop all go by the screen's rule, on the wall and on the canvas.
   const scene = usePreviewScene({ preview, calmIdle, background: shownBackground });
   const sceneNight = scene.night;
-  // Day | Night starts at the time it is now, so opening the editor at night
-  // draws the night, as before.
+  // The preview starts at Day on every open, whatever the time (#1528).
   const { setIdleHalf } = layout;
-  useResetOn(layout.isEditing, () => { if (layout.isEditing) setIdleHalf(scene.clockNight ? 'night' : 'day'); });
+  useResetOn(layout.isEditing, () => { if (layout.isEditing) setIdleHalf('day'); });
   // The darkness over the canvas: the wall's, over every look (#1348).
   const darkness = layout.isEditing ? canvasDarkness(scene) : null;
   // The canvas is a frame of the screen's own size, so this is the screen's.
@@ -354,7 +354,11 @@ export function Dashboard({
   // the top and leaves the bar its room at the bottom.
   const editorBarRoom = layout.isEditing ? 104 : 0;
   // One event sheet for the calendar widget and Today's arc (#836).
-  const eventSheet = useEventSheet(() => { void data.calendar.refresh(); });
+  // Count down to this points this dashboard's Countdown at the event (#1593).
+  const eventSheet = useEventSheet(() => { void data.calendar.refresh(); }, {
+    dashboardId: layout.activeLayout?.id,
+    onSet: () => { void data.layouts.refresh(); },
+  });
   // Everyday jobs without a PIN (#835).
   const pinFree = usePinFreeEveryday();
   const whoDidIt = useWhoDidIt();
@@ -378,6 +382,9 @@ export function Dashboard({
       },
     },
   });
+  // A ring on Glance's tasks line ticks the task, as the Tasks widget does (#1498).
+  const tickTask = (taskId: string) =>
+    (widgetProps.tasks?.onTaskToggle as ((id: string, completed: boolean) => void) | undefined)?.(taskId, true);
 
   const handleLogin = async () => {
     await requireAuth('Login', 'Select your profile');
@@ -395,13 +402,14 @@ export function Dashboard({
   // dashboard grid (sized to the widget's saved cells) and inside the
   // magnify overlay (sized to the larger overlay viewport so the widget
   // re-renders in its non-compact form).
-  const renderWidgetAt = useCallback((widgetId: string, gridW: number, gridH: number) => {
+  const renderWidgetAt = useCallback((widgetId: string, gridW: number, gridH: number, settings?: Record<string, unknown>) => {
     const reg = WIDGET_REGISTRY[widgetId];
     if (!reg) {
       return <div style={{ background: '#330', color: '#ff0', padding: 8 }}>Unknown widget: {widgetId}</div>;
     }
     const Component = reg.component;
-    const props = { ...widgetProps[widgetId] || {}, gridW, gridH };
+    // A widget's own settings from the layout (the countdown's date, #1231).
+    const props = { ...widgetProps[widgetId] || {}, gridW, gridH, ...(settings ? { settings } : {}) };
     return (
       <WidgetBoundary name={widgetId}>
         <Suspense fallback={<div className="flex items-center justify-center h-full text-muted-foreground text-sm">Loading...</div>}>
@@ -415,12 +423,12 @@ export function Dashboard({
   // Used by the magnify overlay — pass big enough gridW/gridH that any
   // widget with a compact-mode threshold re-renders in expanded form.
   const renderMagnifiedWidget = useCallback(
-    (widgetId: string) => renderWidgetAt(widgetId, 24, 20),
-    [renderWidgetAt],
+    (widgetId: string) => renderWidgetAt(widgetId, 24, 20, layout.activeWidgets.find((w) => w.i === widgetId)?.settings),
+    [renderWidgetAt, layout.activeWidgets],
   );
 
   const renderDashboardWidget = useCallback((w: WidgetConfig) => {
-    const inner = renderWidgetAt(w.i, w.w, w.h);
+    const inner = renderWidgetAt(w.i, w.w, w.h, w.settings);
     // In edit mode, drag/select handlers own the widget chrome — don't
     // also fire a magnify on double-tap. Outside edit mode, wrap with a
     // double-click handler that pulls the magnify trigger from context.
@@ -436,7 +444,7 @@ export function Dashboard({
       return renderScreensaverPreview(w);
     }
     const Component = reg.component;
-    const props = { ...widgetProps[w.i] || {}, gridW: w.w, gridH: w.h };
+    const props = { ...widgetProps[w.i] || {}, gridW: w.w, gridH: w.h, ...(w.settings ? { settings: w.settings } : {}) };
     return (
       <WidgetBoundary name={w.i}>
         <Suspense fallback={<div className="flex items-center justify-center h-full text-white/50 text-sm">Loading...</div>}>
@@ -464,6 +472,8 @@ export function Dashboard({
         lists: data.shopping.lists as unknown as Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>,
         birthdays: data.birthdays.birthdays,
         onTickChore: widgetProps.chores?.onChoreComplete as ((id: string) => void) | undefined,
+        tasks: data.tasks.tasks as unknown as TaskLike[],
+        onTickTask: tickTask,
         onAddShopping: widgetProps.shopping?.onAddClick as (() => void) | undefined,
       }}
       topOffset={uiHidden || wallDock || layout.isEditing ? 0 : 56}
@@ -513,18 +523,20 @@ export function Dashboard({
                   lists: data.shopping.lists as unknown as Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>,
                   birthdays: data.birthdays.birthdays,
                   onTickChore: widgetProps.chores?.onChoreComplete as ((id: string) => void) | undefined,
+                  tasks: data.tasks.tasks as unknown as TaskLike[],
+                  onTickTask: tickTask,
                   onAddShopping: widgetProps.shopping?.onAddClick as (() => void) | undefined,
                 }}
               />
               {eventSheet.element}
               {whoDidIt.element}
               {showAddShopping && (
-                <AddShoppingItemModal open={showAddShopping} onOpenChange={setShowAddShopping}
+                <AddShoppingItemModal open={showAddShopping} onOpenChange={setShowAddShopping} defaultListId={shoppingListId(layout.activeWidgets)}
                   onItemCreated={() => { data.shopping.refresh(); }} />
               )}
             </WidgetErrorBoundary>
           ) : (
-            <MobileDashboard data={data} />
+            <MobileDashboard data={data} countdown={layout.activeWidgets.find((w) => w.i === 'countdown')?.settings} />
           )}
         </AppShell>
       </div>
@@ -628,7 +640,7 @@ export function Dashboard({
             // The photo frame over the photo the wall shows, or the night sky
             // (#1348), in the wall's ink.
             <div className="contents" style={{ '--ss-ink': idleInk(sceneNight) } as React.CSSProperties} data-canvas-photo-frame>
-            <CanvasBackdrop look={scene.look === 'sky' ? 'sky' : 'photos'} lat={scene.lat} lon={scene.lon} eclipse={scene.eclipse} />
+            <CanvasBackdrop look={canvasLook(scene.look, shufflePool(screenDay, sceneNight))} night={sceneNight} lat={scene.lat} lon={scene.lon} eclipse={scene.eclipse} />
             <LayoutGridEditor
               layout={layout.ssLayout}
               onLayoutChange={layout.handleSsLayoutChange}
@@ -736,7 +748,7 @@ export function Dashboard({
               onChoreCreated={() => { data.chores.refresh(); }} />
           )}
           {showAddShopping && (
-            <AddShoppingItemModal open={showAddShopping} onOpenChange={setShowAddShopping}
+            <AddShoppingItemModal open={showAddShopping} onOpenChange={setShowAddShopping} defaultListId={shoppingListId(layout.activeWidgets)}
               onItemCreated={() => { data.shopping.refresh(); }} />
           )}
 
@@ -774,6 +786,7 @@ export function Dashboard({
                         dueTime: updated.dueTime,
                         completed: updated.completed,
                         listId: updated.listId,
+                        recurrenceRule: updated.recurrenceRule ?? null,
                       }),
                     });
                     if (!res.ok) throw new Error('Failed to update task');

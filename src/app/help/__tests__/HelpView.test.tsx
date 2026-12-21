@@ -103,6 +103,8 @@ describe('Help after the new look (#1308)', () => {
       'More > Edit layout > Screen > When idle > Advanced',
       'Settings > Photos > Pinned Photos',
       'Settings > Bus Tracking',
+      // Naming a device is a button at the top of its Screen tab (#1448).
+      'More > Edit layout > Screen > Name this screen',
     ]) expect(text).toContain(direction);
     for (const gone of [
       'Nothing was removed',
@@ -118,6 +120,9 @@ describe('Help after the new look (#1308)', () => {
       '—',
       // A screen's name, dashboard and switches moved to the Screen tab (#1326).
       'Through the day > Name this device',
+      // Naming is Screen > Name this screen now, not a trip to Shows (#1448).
+      'To name a device, open the editor on it',
+      'Shows and choose Edit on Normally, or Add a time: each asks for a name first',
       'Through the day > Shows',
       'Other screens',
       'Name of screen',
@@ -168,5 +173,24 @@ describe('Help after the new look (#1308)', () => {
     render(<HelpView />);
     expect(topics()).toEqual(expect.arrayContaining(['Glance', 'Getting Around', 'Screens', 'Mobile Dashboard']));
     expect(topics()).not.toContain('Dashboard Editor');
+  });
+});
+
+describe('directions are marked so the browser check follows them (#1423)', () => {
+  it('every "A > B" in every topic is inside a <Go>', () => {
+    render(<HelpView />);
+    const loose: string[] = [];
+    // What's new quotes past release notes, which describe the app as it was.
+    for (const name of topics().filter((t) => t !== "What's new")) {
+      fireEvent.click(screen.getByRole('button', { name }));
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (n.textContent?.includes('>') && !n.parentElement?.closest('[data-help-go]')) {
+          loose.push(`${name}: ${n.parentElement?.textContent?.trim().slice(0, 80)}`);
+        }
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Back to Help' }));
+    }
+    expect(loose).toEqual([]);
   });
 });

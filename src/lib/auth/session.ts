@@ -90,17 +90,27 @@ export async function createSession(
     const sessionKey = `session:${token}`;
     await client.setEx(sessionKey, duration, JSON.stringify(sessionData));
 
-    const userSessionsKey = `user_sessions:${userId}`;
-    await client.sAdd(userSessionsKey, token);
-    // Never shorten the set below a kept session's life (#1044).
-    const setTtl = await client.ttl(userSessionsKey);
-    if (setTtl < duration) await client.expire(userSessionsKey, duration);
+    // The set is how every sign-out finds this session, so it has to last as
+    // long as the session can: its absolute life, not one sliding window.
+    await indexSession(client, userId, token, absoluteSeconds(sessionData));
 
     return { token, expiresAt };
   } catch (error) {
     console.error('Failed to create session:', error instanceof Error ? error.message : 'Unknown error');
     return null;
   }
+}
+
+/**
+ * Put `token` in the user's session set and keep the set alive for at least
+ * `seconds`. The set's expiry only ever grows (a kept session's year, #1044).
+ */
+async function indexSession(client: RedisClient, userId: string, token: string, seconds: number): Promise<void> {
+  const key = `user_sessions:${userId}`;
+  await client.sAdd(key, token);
+  const ttl = await client.ttl(key);
+  // -1 is a set with no expiry: give it one, so it cannot outlive its sessions.
+  if (ttl < seconds) await client.expire(key, Math.ceil(seconds));
 }
 
 export type ValidateSessionResult =
@@ -143,6 +153,10 @@ export async function validateSession(token: string): Promise<ValidateSessionRes
       sessionData.expiresAt = now + duration * 1000;
       sessionData.lastUsedAt = now;
       await client.setEx(sessionKey, duration, JSON.stringify(sessionData));
+      // A session in use stays in its user's set for the rest of its life,
+      // and one the set had dropped is put back.
+      const lifeLeft = (sessionData.createdAt + absoluteLifetimeMs - now) / 1000;
+      await indexSession(client, sessionData.userId, token, lifeLeft > 0 ? lifeLeft : duration);
     } catch {
       // Non-critical — don't block response if refresh fails
     }
@@ -273,42 +287,84 @@ export async function invalidateAllUserSessions(userId: string): Promise<void> {
   }
 }
 
-/** Wrong PINs over the last day; outlives the five-minute window (#1221). */
-function dailyFailuresKey(userId: string): string {
-  return `login_failures_daily:${userId}`;
+/**
+ * Whose attempts a counter holds (#1523). Without a caller every count is the
+ * member's own, as before. A known screen has its own window, tier and daily
+ * count, and the member's counts do not apply to it. Any other caller has a
+ * window and tier per address, plus the member-wide window (with a larger
+ * limit, MEMBER_WINDOW_MAX) and the member's daily cap.
+ */
+export interface AttemptScope {
+  key: string;
+  known: boolean;
+}
+
+/** Wrong PINs one member can take across every unknown caller in a window. */
+export const MEMBER_WINDOW_MAX = 4 * MAX_LOGIN_ATTEMPTS;
+
+/** Wrong PINs for a member today, across every caller, for Settings > Security. */
+export function failedPinsTodayKey(userId: string): string {
+  return `login_failures_seen:${userId}`;
+}
+
+function attemptKeys(userId: string, scope?: AttemptScope) {
+  const suffix = scope ? `:${scope.key}` : '';
+  return {
+    window: `login_attempts:${userId}${suffix}`,
+    tier: `login_lockout_tier:${userId}${suffix}`,
+    // Wrong PINs over the last day; outlives the five-minute window (#1221).
+    daily: scope?.known ? `login_failures_daily:${userId}${suffix}` : `login_failures_daily:${userId}`,
+    member: scope && !scope.known ? `login_attempts:${userId}` : null,
+  };
 }
 
 type RedisClient = NonNullable<Awaited<ReturnType<typeof getRedisClient>>>;
 
-/** Seconds left on the daily lock, or null when the member is under the cap. */
-async function dailyLockRetryAfter(client: RedisClient, userId: string): Promise<number | null> {
-  const key = dailyFailuresKey(userId);
+/** Seconds left on the daily lock, or null when under the cap. */
+async function dailyLockRetryAfter(client: RedisClient, key: string): Promise<number | null> {
   const raw = await client.get(key);
   if (!raw || parseInt(raw, 10) < MAX_DAILY_FAILED_LOGINS) return null;
   const ttl = await client.ttl(key);
   return ttl > 0 ? ttl : DAILY_FAILED_LOGINS_TTL;
 }
 
-export async function isLoginLockedOut(userId: string): Promise<{ lockedOut: boolean; retryAfter?: number }> {
+/**
+ * The attempt store could not be reached. A PIN is then not checked at all:
+ * without the counts, nothing would stop guessing (#1523).
+ */
+export type AttemptStoreDown = { unavailable: true };
+
+export async function isLoginLockedOut(
+  userId: string,
+  scope?: AttemptScope,
+): Promise<{ lockedOut: boolean; retryAfter?: number; unavailable?: true }> {
   const client = await getRedisClient();
-  if (!client) return { lockedOut: false };
+  if (!client) return { lockedOut: true, unavailable: true };
 
   try {
-    const attemptsKey = `login_attempts:${userId}`;
-    const attempts = await client.get(attemptsKey);
+    const keys = attemptKeys(userId, scope);
+    const attempts = await client.get(keys.window);
     const count = attempts ? parseInt(attempts, 10) : 0;
     if (count >= MAX_LOGIN_ATTEMPTS) {
-      const ttl = await client.ttl(attemptsKey);
+      const ttl = await client.ttl(keys.window);
       return { lockedOut: true, retryAfter: ttl > 0 ? ttl : LOCKOUT_TIERS[0] };
     }
 
-    const daily = await dailyLockRetryAfter(client, userId);
+    if (keys.member) {
+      const memberCount = parseInt((await client.get(keys.member)) ?? '0', 10);
+      if (memberCount >= MEMBER_WINDOW_MAX) {
+        const ttl = await client.ttl(keys.member);
+        return { lockedOut: true, retryAfter: ttl > 0 ? ttl : LOCKOUT_TIERS[0] };
+      }
+    }
+
+    const daily = await dailyLockRetryAfter(client, keys.daily);
     if (daily !== null) return { lockedOut: true, retryAfter: daily };
 
     return { lockedOut: false };
   } catch (error) {
     console.error('Failed to check login lockout:', error instanceof Error ? error.message : 'Unknown error');
-    return { lockedOut: false };
+    return { lockedOut: true, unavailable: true };
   }
 }
 
@@ -325,25 +381,35 @@ export async function isLoginLockedOut(userId: string): Promise<{ lockedOut: boo
  */
 export async function reserveLoginAttempt(
   userId: string,
-): Promise<{ allowed: true; count: number } | { allowed: false; retryAfter: number }> {
+  scope?: AttemptScope,
+): Promise<{ allowed: true; count: number } | { allowed: false; retryAfter: number } | ({ allowed: false } & AttemptStoreDown)> {
   const client = await getRedisClient();
-  if (!client) return { allowed: true, count: 0 };
+  if (!client) return { allowed: false, unavailable: true };
 
   try {
-    const daily = await dailyLockRetryAfter(client, userId);
+    const keys = attemptKeys(userId, scope);
+    const daily = await dailyLockRetryAfter(client, keys.daily);
     if (daily !== null) return { allowed: false, retryAfter: daily };
 
-    const attemptsKey = `login_attempts:${userId}`;
-    const count = await client.incr(attemptsKey);
-    if (count === 1) await client.expire(attemptsKey, LOCKOUT_TIERS[0]);
+    if (keys.member) {
+      const memberCount = await client.incr(keys.member);
+      if (memberCount === 1) await client.expire(keys.member, LOCKOUT_TIERS[0]);
+      if (memberCount > MEMBER_WINDOW_MAX) {
+        const ttl = await client.ttl(keys.member);
+        return { allowed: false, retryAfter: ttl > 0 ? ttl : LOCKOUT_TIERS[0] };
+      }
+    }
+
+    const count = await client.incr(keys.window);
+    if (count === 1) await client.expire(keys.window, LOCKOUT_TIERS[0]);
     if (count > MAX_LOGIN_ATTEMPTS) {
-      const ttl = await client.ttl(attemptsKey);
+      const ttl = await client.ttl(keys.window);
       return { allowed: false, retryAfter: ttl > 0 ? ttl : LOCKOUT_TIERS[0] };
     }
     return { allowed: true, count };
   } catch (error) {
     console.error('Failed to reserve a login attempt:', error instanceof Error ? error.message : 'Unknown error');
-    return { allowed: true, count: 0 };
+    return { allowed: false, unavailable: true };
   }
 }
 
@@ -351,37 +417,43 @@ export async function reserveLoginAttempt(
  * A wrong PIN. Pass the count reserveLoginAttempt returned, so the attempt is
  * not counted twice; without one it counts the attempt here.
  */
-export async function recordFailedLogin(userId: string, reservedCount?: number): Promise<{ remainingAttempts: number }> {
+export async function recordFailedLogin(
+  userId: string,
+  reservedCount?: number,
+  scope?: AttemptScope,
+): Promise<{ remainingAttempts: number }> {
   const client = await getRedisClient();
   if (!client) return { remainingAttempts: MAX_LOGIN_ATTEMPTS };
 
   try {
-    const attemptsKey = `login_attempts:${userId}`;
-    const tierKey = `login_lockout_tier:${userId}`;
-    const newCount = reservedCount && reservedCount > 0 ? reservedCount : await client.incr(attemptsKey);
+    const keys = attemptKeys(userId, scope);
+    const newCount = reservedCount && reservedCount > 0 ? reservedCount : await client.incr(keys.window);
 
     if (newCount === 1 && !(reservedCount && reservedCount > 0)) {
       // First attempt in this window — set a short initial expiry as a safety net
-      await client.expire(attemptsKey, LOCKOUT_TIERS[0]);
+      await client.expire(keys.window, LOCKOUT_TIERS[0]);
     }
 
     if (newCount >= MAX_LOGIN_ATTEMPTS) {
       // Increment the lockout tier counter and pick the appropriate duration
-      const tierCount = await client.incr(tierKey);
+      const tierCount = await client.incr(keys.tier);
       const tierIndex = Math.min(tierCount - 1, LOCKOUT_TIERS.length - 1);
       const lockoutDuration = LOCKOUT_TIERS[tierIndex] as number;
 
       // Override the attempts key expiry with the escalated lockout duration
-      await client.expire(attemptsKey, lockoutDuration);
+      await client.expire(keys.window, lockoutDuration);
       // Tier key resets after 24 h of inactivity so persistent offenders keep escalating
-      await client.expire(tierKey, LOCKOUT_TIER_TTL);
+      await client.expire(keys.tier, LOCKOUT_TIER_TTL);
     }
 
     // The daily count (#1221): set to expire a day after the first failure and
     // never cleared by a correct PIN, so it keeps counting across windows.
-    const dailyKey = dailyFailuresKey(userId);
-    const dailyCount = await client.incr(dailyKey);
-    if (dailyCount === 1) await client.expire(dailyKey, DAILY_FAILED_LOGINS_TTL);
+    const dailyCount = await client.incr(keys.daily);
+    if (dailyCount === 1) await client.expire(keys.daily, DAILY_FAILED_LOGINS_TTL);
+
+    // Every wrong PIN for the member, whoever tried it (#1523).
+    const seenKey = failedPinsTodayKey(userId);
+    if ((await client.incr(seenKey)) === 1) await client.expire(seenKey, DAILY_FAILED_LOGINS_TTL);
 
     return { remainingAttempts: Math.max(0, MAX_LOGIN_ATTEMPTS - newCount) };
   } catch (error) {
@@ -390,15 +462,32 @@ export async function recordFailedLogin(userId: string, reservedCount?: number):
   }
 }
 
-export async function clearLoginAttempts(userId: string): Promise<void> {
+/** Wrong PINs for each member today, for Settings > Security. */
+export async function failedPinsToday(userIds: string[]): Promise<Record<string, number>> {
+  const client = await getRedisClient();
+  if (!client) return {};
+  const out: Record<string, number> = {};
+  for (const id of userIds) {
+    const raw = await client.get(failedPinsTodayKey(id));
+    if (raw) out[id] = parseInt(raw, 10);
+  }
+  return out;
+}
+
+export async function clearLoginAttempts(userId: string, scope?: AttemptScope): Promise<void> {
   const client = await getRedisClient();
   if (!client) return;
 
   try {
     // Clear both the attempt counter and the tier: a successful login resets
     // the escalation ladder. The daily failure count is left alone (#1221).
-    await client.del(`login_attempts:${userId}`);
-    await client.del(`login_lockout_tier:${userId}`);
+    // The member-wide window only gives back this attempt's own reservation:
+    // a right PIN must not count toward it, but must not wipe the wrong ones
+    // other callers made either.
+    const keys = attemptKeys(userId, scope);
+    await client.del(keys.window);
+    await client.del(keys.tier);
+    if (keys.member && (await client.decr(keys.member)) <= 0) await client.del(keys.member);
   } catch (error) {
     console.error('Failed to clear login attempts:', error instanceof Error ? error.message : 'Unknown error');
   }

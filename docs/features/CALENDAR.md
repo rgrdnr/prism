@@ -157,7 +157,7 @@ Multi-day events, such as trips and holidays, draw as one continuous bar across 
 
 Events that have ended are dimmed in every view, the agenda included. To clear them out of the agenda and list views instead, turn on **Hide ended events in the agenda and list** under **Past Events** in **Manage calendars**. A short agenda then shows only what is still to come. The day, week and month grids keep ended events dimmed, so a past day never looks empty. The setting is the household's, and changing it needs a parent.
 
-On a dashboard, a calendar widget showing the agenda opens at the next event: the one happening now, or the next to start (on a later day when today's are all over). Events that are over stay above it, dimmed, and scrolling up shows them. All-day events never count as the next event. When an event ends, the list moves to the new next event by itself. After you scroll it, it stays put while you use it and goes back about 30 seconds after you stop. A widget that fits the whole list does not scroll. The agenda on the Calendar page still starts at the top.
+On a dashboard, a calendar widget showing the agenda opens at the next event: the one happening now, or the next to start (on a later day when today's are all over). The day's heading and its all-day events stay pinned at the top, with the last event that is over just below them, dimmed; scrolling up shows the rest. All-day events never count as the next event, but a day that still has an all-day event is never skipped: when that is all it has left, the list opens at that day. When an event ends, the list moves to the new next event by itself. After you scroll it, it stays put while you use it and goes back about 30 seconds after you stop. A widget that fits the whole list does not scroll. The agenda on the Calendar page still starts at the top.
 
 ### Display modes: inline vs cards
 
@@ -179,7 +179,7 @@ In **cards mode** you can drag any of these from one day to another:
 - Chores
 - Tasks
 
-Dragging works in Day, List, Schedule, 2W, Month, 3 Months and Agenda, and on the dashboard CalendarWidget as well. A drag starts after the pointer moves 5px, so a single tap still opens the card for editing.
+Dragging works in Day, List, Schedule, 2W, Month, 3 Months and Agenda, and on the dashboard CalendarWidget as well. With a mouse, a drag starts after the pointer moves 5px, so a single click still opens the card for editing. On a touch screen, press and hold a card for half a second, then drag. A swipe that starts on a card scrolls the calendar instead.
 
 If the API refuses the move (moving one occurrence of a recurring event can be restricted, for example), the error appears as a `moveError` chip on the cell you dragged from, so a failed move is always visible.
 
@@ -197,9 +197,10 @@ Tapping an event opens its event sheet, the same one wherever you tap it: on the
 - when and where, as a sentence, for example "Thursday, November 5, 4 to 5:30, at Community Park"
 - the event's notes, and the calendars it is on
 - **Hide in Prism** (see [Hiding an event](#hiding-an-event))
-- **Delete**, **Close** and **Edit**.
+- **Delete**, **Close**, **Edit** and **Copy**
+- **Count down to this**, which adds the event to the dashboard's Countdown widget (see [Countdown](DASHBOARD.md#countdown)).
 
-**Edit** opens the full event form. On the calendar widget, the **+** in its header adds an event on the day the widget shows.
+**Edit** opens the full event form. **Copy** opens the form for a new event filled in from this one: title, location, notes, calendar, all-day, times, reminder and repeat. Change the date or time and save; the original stays as it was. A copy of a repeating event starts a new series of its own. On the calendar widget, the **+** in its header adds an event on the day the widget shows.
 
 Tasks, chores and meals on the calendar widget open their own edit windows, the same ones the calendar subpage uses. The windows load only when needed, so they don't slow down the dashboard's first paint. Most calendar jobs can be done from the dashboard: edit a chore, drag a meal or open an event's sheet, all without going to `/calendar`.
 
@@ -210,7 +211,7 @@ The gear next to the view dropdown opens View Options. Which toggles you see dep
 - **Hide weekends**: multi-week views only, since those are the only views where hiding weekends makes sense.
 - **Grid lines**: on unless you turn it off. Draws the lines between days and hours in every view, and in Agenda the line beside each day's events and a line between days. Off draws none.
 - **Merge calendars**: puts all events in one column in Day and List views instead of one column per person.
-- **Show notes column**: Day and Schedule views only. Shows the calendar notes panel beside the events.
+- **Notes column**: Day and List views only. Shows the calendar notes panel beside the events.
 - **Overlay toggles**: show or hide events, meals, chores and tasks separately. A badge on the View Options button tells you when any of these is changed from its default.
 - **Display mode**: Inline or Cards. You can set it here too, on top of the per-view default.
 - **Reset to defaults**: puts every option back.
@@ -220,7 +221,7 @@ These settings are saved in the browser's localStorage, separately for the subpa
 
 ### Calendar Notes
 
-Click the **sticky note icon** in the calendar header to open a notes panel beside the Day or List view. Each note belongs to one calendar date. The whole family shares the same notes, and there are no per-person notes. A note saves itself after 2 seconds without typing and when you click away, and it supports light Markdown through keyboard shortcuts.
+To open a notes panel beside the Day or List view, go to **View > Notes column** in the calendar header. Each note belongs to one calendar date. The whole family shares the same notes, and there are no per-person notes. A note saves itself after 2 seconds without typing and when you click away, and it supports light Markdown through keyboard shortcuts.
 
 While you are typing in a note:
 

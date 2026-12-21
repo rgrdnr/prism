@@ -25,6 +25,9 @@ import { PageLoader } from '@/components/ui/spinner';
 import { PageWrapper, SubpageHeader, FilterBar, SortSelect, FilterDropdown, PersonFilter } from '@/components/layout';
 import type { OverflowItem } from '@/components/layout';
 import { ChoreItem } from '@/app/chores/ChoreItem';
+import { useChoreCategories } from '@/lib/hooks/useChoreCategories';
+import { ChoreCategoriesModal } from './ChoreCategoriesModal';
+import { Emoji } from '@/components/ui/Emoji';
 import { ChoreModal } from '@/app/chores/ChoreModal';
 import { ChoreGroupGrid } from './ChoreGroupGrid';
 import { ChoreCompletionsList } from './ChoreCompletionsList';
@@ -32,14 +35,6 @@ import { useChoresViewData } from './useChoresViewData';
 import { useChoreModals } from './useChoreModals';
 import { useAuth, useDisplayToday } from '@/components/providers';
 
-const CHORE_CATEGORIES = [
-  { value: 'cleaning', label: 'Cleaning' },
-  { value: 'laundry', label: 'Laundry' },
-  { value: 'dishes', label: 'Dishes' },
-  { value: 'yard', label: 'Yard' },
-  { value: 'pets', label: 'Pets' },
-  { value: 'trash', label: 'Trash' },
-];
 
 export function ChoresView() {
   const isMobile = useIsMobile();
@@ -54,12 +49,13 @@ export function ChoresView() {
     hideCompleted, setHideCompleted,
     now,
     showCompletions, setShowCompletions,
-    completions, completionsLoading,
+    completions, completionsLoading, rounds,
     sortBy, setSortBy,
     showAddModal, setShowAddModal,
     editingChore, setEditingChore,
     filteredChores,
     completeChore, toggleEnabled, deleteChore, editChore, undoCompletion,
+    postponeChore, skipChore,
     inlineAddChore,
     enabledCount, dueCount,
     confirmDialogProps,
@@ -85,6 +81,15 @@ export function ChoresView() {
   // The page opens on what to do (#880); switches, points and categories are
   // behind Manage.
   const [manage, setManage] = useState(false);
+  const [showCategories, setShowCategories] = useState(false);
+  // Each category wears the emoji its chore rows show, so the menu's checkmark
+  // column reads as a column and not as a gap before the name (#1499). The
+  // list is the household's own, custom categories included (#841).
+  const { categories } = useChoreCategories();
+  const categoryOptions = useMemo(
+    () => categories.map((c) => ({ value: c.key, label: c.label, icon: <Emoji e={c.emoji} /> })),
+    [categories],
+  );
   const { tick, element: whoDidIt } = useChoreTick(() => { void refreshChores(); });
   const [inlineChore, setInlineChore] = useState('');
   const [inlineChoreByUser, setInlineChoreByUser] = useState<Record<string, string>>({});
@@ -168,6 +173,13 @@ export function ChoresView() {
   };
   usePageAdd('Add chore', () => { void handleAddWithAuth(); });
 
+  // Adding, renaming and deleting categories is for parents (#841).
+  const openCategories = async () => {
+    const user = await requireAuth('Manage categories', 'Please log in to manage chore categories');
+    if (!user || user.role !== 'parent') return;
+    setShowCategories(true);
+  };
+
   return (
     <PageWrapper>
       <div className="h-page flex flex-col">
@@ -211,13 +223,14 @@ export function ChoresView() {
             ] : []),
             { label: 'Hide Completed', checked: hideCompleted, onClick: () => setHideCompleted(!hideCompleted) },
             { label: 'Show Disabled', checked: showDisabled, onClick: () => setShowDisabled(!showDisabled) },
+            { label: 'Manage categories', onClick: () => void openCategories() },
           ] as OverflowItem[]}
         />
 
         {manage && <FilterBar>
           <PersonFilter members={familyMembers} selected={filterPerson} onSelect={setFilterPerson} />
           <div className="w-px h-5 bg-border shrink-0" />
-          <FilterDropdown label="Category" options={CHORE_CATEGORIES} selected={categoryFilters}
+          <FilterDropdown label="Category" options={categoryOptions} selected={categoryFilters}
             onSelectionChange={setCategoryFilters} mode="multi" />
           <FilterDropdown label="Group"
             options={[{ value: 'none', label: 'None' }, { value: 'person', label: 'Person' }]}
@@ -240,7 +253,7 @@ export function ChoresView() {
 
         <div className="flex-1 overflow-y-auto p-4">
           {showCompletions ? (
-            <ChoreCompletionsList completions={completions} completionsLoading={completionsLoading}
+            <ChoreCompletionsList completions={completions} rounds={rounds} completionsLoading={completionsLoading}
               onUndo={undoCompletion} />
           ) : loading ? (
             <div className="flex items-center justify-center h-full">
@@ -253,6 +266,8 @@ export function ChoresView() {
               timeZone={displayTimezone}
               onTick={(c) => tick(c, () => completeChore(c.id))}
               onApprove={(c) => void completeChore(c.id)}
+              onPostpone={(c, by) => void postponeChore(c, by)}
+              onSkip={(c) => void skipChore(c)}
               canApprove={activeUser?.role === 'parent'}
               groupBy={groupByUser ? 'person' : 'none'}
               people={familyMembers.filter((m) => m.id)}
@@ -309,6 +324,8 @@ export function ChoresView() {
             onSave={(chore) => saveEditedChore(editingChore.id, chore)}
             familyMembers={familyMembers} />
         )}
+
+        {showCategories && <ChoreCategoriesModal onClose={() => setShowCategories(false)} onChanged={() => { void refreshChores(); }} />}
 
         <PlaneCelebration show={!!celebratingUser} userName={celebratingUser?.name || ''}
           onComplete={() => setCelebratingUser(null)} />

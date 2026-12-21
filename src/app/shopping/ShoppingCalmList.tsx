@@ -19,7 +19,7 @@
  * before the question, so walking away leaves it in Other, never lost.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pencil } from 'lucide-react';
+import { Pencil, Plus } from 'lucide-react';
 import { ListRow } from '@/components/ui/ListRow';
 import { Input } from '@/components/ui/input';
 import { mutedMark } from '@/lib/utils/color';
@@ -36,7 +36,7 @@ export function groupForCalmList(items: ShoppingItem[], order: string[]) {
   return { groups: cats.map((c) => ({ category: c, items: byCat.get(c)! })), inCart: items.filter((i) => i.checked) };
 }
 
-export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit, onAdd, onFile, label, color, showChecked = true }: {
+export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit, onAdd, onFile, label, color, showChecked = true, focusAdd = false, onAddFocused }: {
   items: ShoppingItem[];
   /** This list's categories, in order. */
   order: string[];
@@ -54,6 +54,9 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
   color: (category: string) => string;
   /** The page's Show / Hide Checked Items: hidden, the checked-off section is left out. */
   showChecked?: boolean;
+  /** The page's Add was tapped before this list was on screen: focus the field once, then say so. */
+  focusAdd?: boolean;
+  onAddFocused?: () => void;
 }) {
   const [draft, setDraft] = useState('');
   // The item just added, waiting for its category; null shows the add field.
@@ -65,6 +68,12 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
     if (wasFiling.current && !filing) addRef.current?.focus();
     wasFiling.current = !!filing;
   }, [filing]);
+  useEffect(() => {
+    if (!focusAdd || !addRef.current) return;
+    addRef.current.scrollIntoView?.({ block: 'center' });
+    addRef.current.focus();
+    onAddFocused?.();
+  }, [focusAdd, filing, onAddFocused]);
   // Every category, this list's own first (#1076): a list that shows one
   // category would otherwise offer a single choice.
   const own = order.filter((c) => c !== 'other');
@@ -147,6 +156,7 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
         </div>
       ) : (
         <form
+          className="flex items-center gap-2"
           onSubmit={async (e) => {
             e.preventDefault();
             const name = draft.trim();
@@ -164,6 +174,16 @@ export function ShoppingCalmList({ items, order, allCategories, onToggle, onEdit
             className="min-h-[52px] rounded-full px-5 text-body"
             data-shopping-add
           />
+          {/* A button to tap, so adding never depends on the keyboard's Enter (#1585). */}
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            aria-label="Add to the list"
+            className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
+            data-shopping-add-button
+          >
+            <Plus className="h-5 w-5" aria-hidden />
+          </button>
         </form>
       )}
 

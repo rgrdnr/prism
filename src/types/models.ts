@@ -28,6 +28,8 @@ export interface Task {
   priority: 'high' | 'medium' | 'low';
   category?: string;
   completedAt?: string | null;
+  /** How it repeats (#1495): an RRULE. Ticking it makes the next task. */
+  recurrenceRule?: string | null;
   source?: string;
   listId?: string | null;
   /** The task this one is a subtask of (#1200). */
@@ -47,7 +49,7 @@ export interface Chore {
   id: string;
   title: string;
   description?: string;
-  category: 'cleaning' | 'laundry' | 'dishes' | 'yard' | 'pets' | 'trash' | 'other';
+  category: string;
   frequency: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'semi-annually' | 'annually' | 'custom';
   customIntervalDays?: number;
   startDay?: string | null;
@@ -55,6 +57,8 @@ export interface Chore {
   nextDue?: string;
   /** Optional HH:mm time-of-day; null/undefined → floats above the time grid. */
   nextDueTime?: string | null;
+  /** The waiting round's normal day while it is postponed (#1185). */
+  roundDue?: string;
   /** Ticks a daily chore needs each day (#1107); 1 when absent. */
   timesPerDay?: number;
   /** Approved ticks today, in the household's time zone. */
@@ -177,5 +181,7 @@ export interface Meal {
   cookedAt?: Date | string | null;
   cookedBy?: { id: string; name: string; color: string } | null;
   createdBy?: { id: string; name: string; color: string } | null;
+  /** The repeating series this meal was made by (#1572), or null. */
+  seriesId?: string | null;
   createdAt: Date | string;
 }

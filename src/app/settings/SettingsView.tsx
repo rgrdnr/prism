@@ -53,6 +53,7 @@ import { DispatcharrFavoritesSection } from './sections/DispatcharrFavoritesSect
 import { InputSection } from './sections/InputSection';
 import { FeaturesSection } from './sections/FeaturesSection';
 import { TelemetryCard } from './sections/TelemetryCard';
+import { UpdateCard } from './sections/UpdateCard';
 import { ActivityLogSection } from './sections/ActivityLogSection';
 
 import { DisplaysSection } from './sections/DisplaysSection';
@@ -392,6 +393,7 @@ export function SettingsView() {
                       </Button>
                     </CardContent>
                   </Card>
+                  <UpdateCard />
                   <TelemetryCard />
                 </div>
               )}

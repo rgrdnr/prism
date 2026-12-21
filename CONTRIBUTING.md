@@ -53,7 +53,8 @@ npx next lint
 # Unit tests
 npx jest
 
-# E2E tests
+# E2E tests: against a production build, so build first
+npm run build
 npx playwright test
 ```
 
@@ -64,6 +65,13 @@ so a run cannot reach the database of a Prism install on the same machine.
 The test server runs on `E2E_PORT` (default 3000). A server already running
 there is reused only with `E2E_REUSE_SERVER=1`; otherwise Playwright stops, so
 a run never drives an install that holds the port.
+
+Playwright runs `next start` on the last build, so rebuild after changing the
+code. `E2E_SERVER=dev` runs the webpack dev server instead, which picks up
+edits but compiles each page the first time a test opens it and holds about
+4 GB over a full run. With the dev server on CI, Playwright first opens the
+sign-in page, the dashboard, Calendar and Settings once, so no test waits on
+their compile; `E2E_WARM_UP=1` does the same locally, `E2E_WARM_UP=0` skips it.
 
 ### Every fix and feature comes with its test
 

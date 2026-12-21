@@ -161,12 +161,22 @@ describe('AgendaView starts at the next event (#1369)', () => {
     });
   }
 
-  it('opens at the event in progress, below the ones that are over', async () => {
+  it('opens one ended event above the one in progress (#1509)', async () => {
     await renderStart();
     // 3:00 PM: the dentist (9-10 AM) is over, practice (2:30-4 PM) is on.
-    expect(lastAnchor()).toBe('2026-11-03:event-practice');
-    const anchored = document.querySelector('[data-scroll-anchor="2026-11-03:event-practice"]');
-    expect(anchored?.textContent).toContain('Soccer practice');
+    expect(lastAnchor()).toBe('2026-11-03:event-dentist');
+    const anchored = document.querySelector('[data-scroll-anchor="2026-11-03:event-dentist"]');
+    expect(anchored?.textContent).toContain('Emma dentist');
+  });
+
+  it("pins the day heading and the day's all-day events, not its timed ones (#1509)", async () => {
+    const allDay: CalendarEvent = { ...event('fair', 'School book fair', '2026-11-03T06:00:00Z', '2026-11-04T06:00:00Z'), allDay: true };
+    await renderStart([allDay, ...events]);
+    const pin = document.querySelector('[data-agenda-day-pin]');
+    expect(pin?.className).toContain('sticky');
+    expect(pin?.textContent).toContain('School book fair');
+    expect(pin?.querySelector('[data-agenda-day-word]')).toBeTruthy();
+    expect(pin?.textContent).not.toContain('Emma dentist');
   });
 
   it('moves on when an event ends, without new data', async () => {
@@ -175,7 +185,7 @@ describe('AgendaView starts at the next event (#1369)', () => {
       jest.setSystemTime(new Date('2026-11-03T22:01:00.000Z')); // 4:01 PM
       jest.advanceTimersByTime(61_000);
     });
-    expect(lastAnchor()).toBe('2026-11-03:event-dinner');
+    expect(lastAnchor()).toBe('2026-11-03:event-practice');
   });
 
   it('opens at the day heading when nothing that day is over', async () => {
@@ -187,7 +197,7 @@ describe('AgendaView starts at the next event (#1369)', () => {
   it('passes over all-day events: the backdrop is never the next thing', async () => {
     const allDay: CalendarEvent = { ...event('fair', 'School book fair', '2026-11-03T06:00:00Z', '2026-11-04T06:00:00Z'), allDay: true };
     await renderStart([allDay, ...events]);
-    expect(lastAnchor()).toBe('2026-11-03:event-practice');
+    expect(lastAnchor()).toBe('2026-11-03:event-dentist');
   });
 
   it('opens at the next day when today is over', async () => {
@@ -195,6 +205,22 @@ describe('AgendaView starts at the next event (#1369)', () => {
     jest.setSystemTime(new Date('2026-11-04T02:00:00.000Z')); // 8:00 PM on the 3rd
     await renderStart([...events, tomorrow]);
     expect(lastAnchor()).toBe('day-2026-11-04');
+  });
+
+  it('opens at today when today and the next days hold only all-day events (#1453)', async () => {
+    // All-day events are stored as UTC-midnight dates with an exclusive end.
+    const allDay = (id: string, title: string, day: string, next: string): CalendarEvent => (
+      { ...event(id, title, `${day}T00:00:00Z`, `${next}T00:00:00Z`), allDay: true });
+    const list = [
+      allDay('spirit', 'Pajama day', '2026-12-04', '2026-12-05'),
+      allDay('fair', 'Book fair', '2026-12-07', '2026-12-08'),
+      allDay('drive', 'Food drive', '2026-12-08', '2026-12-09'),
+      allDay('trip', 'Field trip', '2026-12-09', '2026-12-10'),
+      event('recital', 'Piano recital', '2026-12-09T23:00:00Z', '2026-12-10T00:00:00Z'), // 5-6 PM
+    ];
+    jest.setSystemTime(new Date('2026-12-04T11:33:00.000Z')); // 5:33 AM, Friday 4 Dec
+    await renderStart(list);
+    expect(lastAnchor()).toBe('day-2026-12-04');
   });
 
   it('does nothing on the Calendar page (no startAtNext)', () => {

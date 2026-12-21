@@ -9,6 +9,10 @@
  */
 
 import { safeFetch, validatePublicUrl, UnsafeUrlError } from './safeFetch';
+import { readTextCapped } from './readCapped';
+
+/** A recipe page larger than this is refused (#1525). */
+const RECIPE_PAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 export interface ParsedRecipe {
   name: string;
@@ -156,13 +160,18 @@ function firstValue(value: unknown): string | undefined {
  * Find schema.org Recipe JSON-LD in HTML.
  */
 function findRecipeJsonLd(html: string): SchemaOrgRecipe | null {
-  // Find all JSON-LD script tags
-  const jsonLdRegex = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-  let match;
-
-  while ((match = jsonLdRegex.exec(html)) !== null) {
-    const jsonContent = match[1];
-    if (!jsonContent) continue;
+  // Walk the script tags with indexOf, so a page full of unclosed tags is
+  // still read in one pass (#1525).
+  const lower = html.toLowerCase();
+  for (let at = lower.indexOf('<script'); at !== -1; at = lower.indexOf('<script', at + 7)) {
+    const tagEnd = lower.indexOf('>', at);
+    if (tagEnd === -1) break;
+    if (!/type\s*=\s*["']application\/ld\+json["']/.test(lower.slice(at, tagEnd))) continue;
+    const close = lower.indexOf('</script>', tagEnd);
+    if (close === -1) break;
+    const jsonContent = html.slice(tagEnd + 1, close);
+    at = close;
+    if (!jsonContent.trim()) continue;
 
     try {
       const data = JSON.parse(jsonContent);
@@ -208,7 +217,10 @@ function findRecipeJsonLd(html: string): SchemaOrgRecipe | null {
  * @returns Parsed recipe data or null if no recipe found
  * @throws Error if fetch fails or URL is blocked
  */
-export async function parseRecipeFromUrl(url: string): Promise<ParsedRecipe | null> {
+export async function parseRecipeFromUrl(
+  url: string,
+  options: { allowBrowser?: boolean } = {},
+): Promise<ParsedRecipe | null> {
   // Validate up front so the caller keeps the specific messages the UI shows,
   // then let safeFetch re-validate every redirect hop below.
   try {
@@ -271,9 +283,14 @@ export async function parseRecipeFromUrl(url: string): Promise<ParsedRecipe | nu
   }
 
   if (response.ok) {
-    html = await response.text();
-  } else if (response.status === 403) {
-    // Cloudflare bot protection — try headless browser fallback
+    try {
+      html = await readTextCapped(response, RECIPE_PAGE_MAX_BYTES);
+    } catch (err) {
+      throw new Error(`Failed to fetch URL: ${err instanceof Error ? err.message : 'read error'}`);
+    }
+  } else if (response.status === 403 && options.allowBrowser) {
+    // Cloudflare bot protection: try the headless browser, which only a
+    // parent's import may start (#1530).
     const { browserFetch } = await import('./browserFetch');
     const browserHtml = await browserFetch(url);
     if (!browserHtml) {

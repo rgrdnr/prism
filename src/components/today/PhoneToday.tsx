@@ -13,12 +13,12 @@ import { formatDisplayTime, toDisplayDate } from '@/lib/utils/timeFormat';
 import { useNow } from '@/lib/hooks/useNow';
 import type { CalendarEvent } from '@/types/calendar';
 import type { WidgetConfig } from '@/lib/hooks/useLayouts';
-import type { BirthdayLike, ChoreLike } from '@/lib/today/quietLines';
+import type { BirthdayLike, ChoreLike, TaskLike } from '@/lib/today/quietLines';
 import { formatTemp, type WeatherData } from '@/components/widgets/WeatherWidget';
 import { ComingDays } from './ComingDays';
 import { QuietLines } from './QuietLines';
 import { TodayList } from './TodayList';
-import { isPartShown } from './TodayScene';
+import { isPartShown, shoppingListId } from './TodayScene';
 
 export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
   parts: WidgetConfig[];
@@ -27,9 +27,11 @@ export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
   onOpenEvent: (event: CalendarEvent) => void;
   household: {
     chores: ChoreLike[];
+    tasks?: TaskLike[];
     lists: Array<{ id: string; name: string; items: Array<{ checked: boolean }> }>;
     birthdays: BirthdayLike[];
     onTickChore?: (choreId: string) => void;
+    onTickTask?: (taskId: string) => void;
     onAddShopping?: () => void;
   };
 }) {
@@ -82,9 +84,12 @@ export function PhoneToday({ parts, events, weather, onOpenEvent, household }: {
           onPaper
           chores={isPartShown(parts, 'chores') ? household.chores : []}
           lists={isPartShown(parts, 'shopping') ? household.lists : []}
+          listId={shoppingListId(parts)}
           birthdays={isPartShown(parts, 'birthdays') ? household.birthdays : []}
           now={now}
           onTickChore={household.onTickChore}
+          tasks={isPartShown(parts, 'tasks') ? household.tasks : []}
+          onTickTask={household.onTickTask}
           onAddShopping={household.onAddShopping}
         />
       </section>

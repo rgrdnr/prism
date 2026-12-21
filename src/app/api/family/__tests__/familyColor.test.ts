@@ -49,7 +49,9 @@ jest.mock('@/lib/cache/cacheKeys', () => ({ invalidateEntity: jest.fn().mockReso
 jest.mock('@/lib/cache/redis', () => ({ getCached: jest.fn() }));
 jest.mock('@/lib/db/memberOrder', () => ({ memberOrder: [] }));
 jest.mock('@/lib/services/auditLog', () => ({ logActivity: jest.fn() }));
-jest.mock('@/lib/setup', () => ({ isSetupComplete: jest.fn().mockResolvedValue(true) }));
+// The Settings PIN gate has its own tests (settingsGate.test.ts).
+jest.mock('@/lib/auth/settingsAuth', () => ({ requireSettingsPin: async () => null }));
+jest.mock('@/lib/setup', () => ({ setupWindowOpen: async () => !(await jest.requireMock('@/lib/setup').isSetupComplete()),  isSetupComplete: jest.fn().mockResolvedValue(true) }));
 jest.mock('bcryptjs', () => ({
   __esModule: true,
   default: { hash: jest.fn().mockResolvedValue('$2b$hash'), compare: jest.fn().mockResolvedValue(true) },
@@ -127,5 +129,45 @@ describe('POST /api/family color', () => {
     const res = await post({ name: 'Robin', role: 'child', color });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/hex color/);
+  });
+});
+
+// avatarUrl (#1535): only the upload route's path, an emoji, or nothing.
+const BAD_AVATARS: unknown[] = [
+  'https://example.com/a.png',
+  '//example.com/a.png',
+  'javascript:alert(1)',
+  'data:image/png;base64,AAAA',
+  '/api/family/child-1/avatar?x=1',
+  '/api/photos/p1/file',
+  'emoji:<b>',
+  42,
+];
+
+describe('PATCH /api/family/[id] avatarUrl', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockWhere.mockResolvedValue([member]);
+  });
+
+  it.each(['/api/family/child-1/avatar', 'emoji:\u{1F98A}', null, ''])('accepts %p', async (avatarUrl) => {
+    const res = await patch({ avatarUrl });
+    expect(res.status).toBe(200);
+  });
+
+  it.each(BAD_AVATARS)('refuses %p and changes nothing', async (avatarUrl) => {
+    const res = await patch({ avatarUrl });
+    expect(res.status).toBe(400);
+    expect(mockSet).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/family avatarUrl', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each(BAD_AVATARS)('refuses %p', async (avatarUrl) => {
+    const res = await post({ name: 'Robin', role: 'child', color: '#0D9488', avatarUrl });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/avatarUrl/);
   });
 });

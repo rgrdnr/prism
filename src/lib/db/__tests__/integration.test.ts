@@ -6,14 +6,15 @@
  *
  * Gated on `E2E_HAS_TEST_DB=1` — without it the suite is skipped (not failed)
  * so `npx jest` runs cleanly on a dev machine that doesn't expose Postgres.
- * CI's e2e-modality job sets the flag and provides a real `prism_test` DB.
+ * CI's e2e-modality job runs it last, against its own `prism_test` database
+ * (TEST_DATABASE_URL): it deletes every user, so it never shares the e2e one.
  *
  * Prerequisites (when running with E2E_HAS_TEST_DB=1):
  *   - Postgres reachable at localhost:5433 with the `prism_test` database
  *   - DB_PASSWORD in .env (or as env var)
  */
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getTestDb, closeTestDb } from './testDb';
 import * as schema from '../schema';
 import { memberOrder } from '../memberOrder';
@@ -228,11 +229,14 @@ describeIf('Chore completion flow', () => {
 // ─── Auth: login + session lifecycle ─────────────────────────────────────────
 
 describeIf('Auth: session lifecycle', () => {
-  /**
-   * Check if Redis is reachable from the test runner (outside Docker).
-   * Redis is typically only exposed inside the Docker network, so if
-   * it's unreachable here we skip the session tests gracefully.
-   */
+  // The session code's shared client stays open and would keep jest running.
+  afterAll(async () => {
+    const { getRedisClient } = await import('@/lib/cache/getRedisClient');
+    const client = await getRedisClient();
+    await client?.quit();
+  });
+
+  /** Whether Redis answers at REDIS_URL. */
   async function isRedisAvailable(): Promise<boolean> {
     const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
     try {
@@ -271,18 +275,11 @@ describeIf('Auth: session lifecycle', () => {
   });
 
   it('creates session, validates it, invalidates it, then rejects it', async () => {
-    const redisAvailable = await isRedisAvailable();
+    // The suite runs where Redis is reachable at REDIS_URL (CI's e2e modality
+    // job); a run without it fails here rather than passing having checked nothing.
+    expect(await isRedisAvailable()).toBe(true);
 
-    if (!redisAvailable) {
-      console.warn('Redis not reachable from test runner (inside Docker only) — skipping session lifecycle test');
-      return; // graceful skip without failing
-    }
-
-    // Set REDIS_URL to localhost equivalent for test runner
-    const originalRedisUrl = process.env.REDIS_URL;
-    process.env.REDIS_URL = 'redis://localhost:6379';
-
-    try {
+    {
       const { createSession, validateSession, invalidateSession } = await import('@/lib/auth/session');
 
       const [user] = await db.insert(schema.users).values({
@@ -318,8 +315,6 @@ describeIf('Auth: session lifecycle', () => {
       if (!invalid.ok) {
         expect(invalid.reason).toBe('invalid');
       }
-    } finally {
-      process.env.REDIS_URL = originalRedisUrl;
     }
   });
 
@@ -378,5 +373,14 @@ describeIf('Family member ordering', () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       expect(await readIds()).toEqual(ids);
     }
+  });
+});
+
+// ─── Parameter types ─────────────────────────────────────────────────────────
+
+describeIf('Parameter types', () => {
+  it('a boolean in a raw query comes back as a boolean, not the text "true"', async () => {
+    const rows = await db.execute(sql`select ${true} as flag`);
+    expect(rows[0]?.flag).toBe(true);
   });
 });
