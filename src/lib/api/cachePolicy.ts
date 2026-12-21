@@ -12,6 +12,7 @@ export const OWN_CACHE_POLICY: readonly RegExp[] = [
   /^\/api\/photos\/[^/]+\/file$/,
   /^\/api\/recipes\/[^/]+\/image$/,
   /^\/api\/family\/[^/]+\/avatar$/,
+  // Fork: Dispatcharr channel logos set their own Cache-Control.
   /^\/api\/dispatcharr-favorites\/logo\/[^/]+\/[^/]+$/,
 ];
 

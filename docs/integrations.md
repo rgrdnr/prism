@@ -59,11 +59,16 @@ Each row says whether Prism **reads** from the service, **writes** to it, or bot
 | **Gmail** (FirstView bus emails) | Reads the bus alert emails under a label you choose, and marks each one read once Prism has it. | [School bus](features/BUS.md) |
 | **Live bus positions** | A bus position service can send positions to Prism. Prism receives them and calls out to no one. | [School bus](features/BUS.md) |
 
+## Live TV
+
+| Service | What Prism does | Guide |
+|---|---|---|
+| **Dispatcharr** (through the dispatcharr-now companion service) | Reads live sports events and favorite channels, and their logos. | [Integrations](integrations.md) |
+
 ## Smart home and voice
 
 | Service | What Prism does | Guide |
 |---|---|---|
-| **Dispatcharr** (through the dispatcharr-now service) | Reads your favorite channels and what is on them now, for TV Favorites and the TV Guide. Home network only. | [Dashboard](features/DASHBOARD.md) |
 | **Home Assistant** | Prism runs as a Home Assistant add-on, shows inside a dashboard, and answers Home Assistant's sensors. | [Home Assistant](home-assistant.md) |
 | **Alexa** | A personal Alexa skill asks Prism for today's events, tasks, the weather, the list and the bus, and can add to the list. | [Voice and automation API](voice-api.md) |
 | **Voice and automation API** | Any assistant or script with a token can read the day and add shopping items, tick chores and post messages. | [Voice and automation API](voice-api.md) |
