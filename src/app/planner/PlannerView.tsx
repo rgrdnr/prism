@@ -26,6 +26,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { AddEventModal } from '@/components/modals/AddEventModal';
 import { MealModal } from '@/app/meals/MealsView';
 import { WeekItemCard } from '@/components/calendar/cells/WeekItemCard';
+import { SlidingTitle } from '@/components/calendar/cells/SlidingTitle';
 import { useRecipes } from '@/lib/hooks/useRecipes';
 import { useTimeFormat } from '@/components/providers';
 import { formatDisplayTimeRange, isCalendarEventPast } from '@/lib/utils/timeFormat';
@@ -299,7 +300,7 @@ export function PlannerView() {
                                 style={{ backgroundColor: event.color || '#3B82F6' }}
                                 title={event.title}
                               >
-                                <span className="font-medium truncate block">{event.title}</span>
+                                <SlidingTitle className="font-medium">{event.title}</SlidingTitle>
                                 {!event.allDay && (
                                   <span className={cn('block text-3xs', highlighted ? 'opacity-85' : 'opacity-70')}>
                                     {formatDisplayTimeRange(
