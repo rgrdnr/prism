@@ -122,7 +122,7 @@ export function TvWatchView({ id }: { id: string }) {
 
   return (
     <PageWrapper>
-      <div className="flex h-screen flex-col">
+      <div className="flex h-page flex-col">
         <SubpageHeader
           icon={<Tv className="h-5 w-5" />}
           title={channel?.channelName ?? 'Watch TV'}
