@@ -1,10 +1,10 @@
-import { TvGuideView } from './TvGuideView';
+import { TvNowView } from './TvNowView';
 
 export const metadata = {
-  title: 'TV Guide',
-  description: "What's on now and up next for your favorite TV channels.",
+  title: 'Live TV',
+  description: "What's on now across the TVNow lineup, with a guide, played right in Prism.",
 };
 
 export default function TvPage() {
-  return <TvGuideView />;
+  return <TvNowView />;
 }

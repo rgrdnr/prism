@@ -83,6 +83,7 @@ describe('docs voice', () => {
       'bus-email-parser.ts': 'FirstView bus emails',
       'caldav.ts': 'CalDAV servers',
       'dispatcharrNow.ts': 'Dispatcharr', // fork
+      'tvnow.ts': 'TVNow', // fork
       'carddav.ts': 'Contacts over CardDAV',
       'gmail.ts': 'Gmail',
       'google-calendar.ts': 'Google Calendar',

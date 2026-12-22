@@ -64,6 +64,7 @@ Each row says whether Prism **reads** from the service, **writes** to it, or bot
 | Service | What Prism does | Guide |
 |---|---|---|
 | **Dispatcharr** (through the dispatcharr-now companion service) | Reads live sports events and favorite channels, and their logos. | [Integrations](integrations.md) |
+| **TVNow** (the curated live-TV lineup from the sports-channels server, played through Channels DVR) | Reads the channel lineup, guide and logos, and plays channels in Prism. | [Integrations](integrations.md) |
 
 ## Smart home and voice
 
