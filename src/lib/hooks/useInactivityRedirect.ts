@@ -4,6 +4,7 @@ import { useEffect, useRef, useEffectEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { useScreensaverTimeout } from './useScreensaverTimeout';
 import { useLatestRef } from './useLatestRef';
+import { isStayingAwake } from './stayAwake';
 
 const INACTIVITY_TIMEOUT = 5 * 60 * 1000; // 5 minutes
 
@@ -43,6 +44,8 @@ export function useInactivityRedirect() {
         // Screensaver disabled ("Never" = 0) is the only case with no other
         // idle signal, so it's the only case this still resets the route.
         if (screensaverTimeoutRef.current !== 0) return;
+        // Fork: not while something keeps the screen awake (TV playing); look again later.
+        if (isStayingAwake()) { resetTimer(); return; }
         // Read pathname at fire time — no subscription needed
         if (!isDashboard(window.location.pathname)) {
           goHome();

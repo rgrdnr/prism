@@ -216,6 +216,8 @@ export function useIdleDetection(initialTimeout?: number) {
     }
 
     const checkAwayMode = async () => {
+      // Fork: someone is watching (or a switch keeps the screen awake).
+      if (isStayingAwake()) return;
       try {
         // Ask the server first. Activity is per-browser, but Away Mode is one
         // switch for the whole house, so the decision cannot be made from local
