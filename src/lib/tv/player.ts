@@ -6,7 +6,9 @@
  * - useHlsPlayer plays an HLS URL: Safari natively, other browsers through
  *   hls.js. It asks for the playlist first (that starts the channel and tells
  *   us why if it can't), falls back to muted when autoplay with sound is
- *   refused, and holds the screen awake only while video is playing.
+ *   refused, and holds the screen awake only while video is playing. It
+ *   also finds the channel's closed captions (CEA-608 inside the video) and
+ *   turns them on or off; the choice is remembered on this device.
  * - useFullscreen asks the browser for real full screen and, whatever it
  *   answers, also reports "full" so the page can fill the window: on an iPad in
  *   Guided Access or an installed app the browser refuses.
@@ -21,12 +23,54 @@ export type PlayerStatus = 'starting' | 'playing' | 'error';
 /** How long the controls stay up after a tap while full screen. */
 export const CONTROLS_HIDE_MS = 3000;
 
+const CAPTIONS_KEY = 'prism.tv.captions';
+
+function captionTracks(video: HTMLVideoElement): TextTrack[] {
+  return Array.from(video.textTracks).filter((t) => t.kind === 'captions' || t.kind === 'subtitles');
+}
+
+/** Shows the first caption track (or none) and hides the rest. */
+function applyCaptions(video: HTMLVideoElement, on: boolean): boolean {
+  const tracks = captionTracks(video);
+  tracks.forEach((t, i) => { t.mode = on && i === 0 ? 'showing' : 'hidden'; });
+  return tracks.length > 0;
+}
+
+function storedCaptions(): boolean {
+  try { return window.localStorage.getItem(CAPTIONS_KEY) === 'on'; } catch { return false; }
+}
+
 export function useHlsPlayer(src: string, attempt: number) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const [status, setStatus] = React.useState<PlayerStatus>('starting');
   const [error, setError] = React.useState<string | null>(null);
   const [muted, setMuted] = React.useState(false);
   const [paused, setPaused] = React.useState(false);
+  const [captionsOn, setCaptionsOn] = React.useState(false);
+  const [captionsAvailable, setCaptionsAvailable] = React.useState(false);
+  const captionsWanted = React.useRef(false);
+
+  React.useEffect(() => {
+    captionsWanted.current = storedCaptions();
+    setCaptionsOn(captionsWanted.current);
+  }, []);
+
+  // Caption tracks show up a little after playback starts (hls.js adds them
+  // when it first meets caption data); keep applying the choice as they do.
+  React.useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    setCaptionsAvailable(false);
+    const sync = () => setCaptionsAvailable(applyCaptions(video, captionsWanted.current));
+    video.textTracks.addEventListener('addtrack', sync);
+    video.textTracks.addEventListener('removetrack', sync);
+    const poll = setInterval(sync, 2000);
+    return () => {
+      video.textTracks.removeEventListener('addtrack', sync);
+      video.textTracks.removeEventListener('removetrack', sync);
+      clearInterval(poll);
+    };
+  }, [src, attempt]);
 
   React.useEffect(() => {
     const video = videoRef.current;
@@ -99,7 +143,7 @@ export function useHlsPlayer(src: string, attempt: number) {
       const { default: HlsCtor } = await import('hls.js');
       if (cancelled) return;
       if (!HlsCtor.isSupported()) return fail("This browser can't play live TV");
-      hls = new HlsCtor({ liveSyncDurationCount: 3, lowLatencyMode: false });
+      hls = new HlsCtor({ liveSyncDurationCount: 3, lowLatencyMode: false, enableCEA708Captions: true });
       hls.on(HlsCtor.Events.ERROR, (_e, data) => {
         if (data.fatal) fail('The channel stopped playing');
       });
@@ -127,6 +171,15 @@ export function useHlsPlayer(src: string, attempt: number) {
     if (video.paused) void video.play().catch(() => {});
   };
 
+  const toggleCaptions = () => {
+    const on = !captionsWanted.current;
+    captionsWanted.current = on;
+    setCaptionsOn(on);
+    try { window.localStorage.setItem(CAPTIONS_KEY, on ? 'on' : 'off'); } catch { /* private mode */ }
+    const video = videoRef.current;
+    if (video) setCaptionsAvailable(applyCaptions(video, on));
+  };
+
   const togglePause = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -134,7 +187,10 @@ export function useHlsPlayer(src: string, attempt: number) {
     else video.pause();
   };
 
-  return { videoRef, status, error, muted, paused, toggleMute, togglePause };
+  return {
+    videoRef, status, error, muted, paused, toggleMute, togglePause,
+    captionsOn, captionsAvailable, toggleCaptions,
+  };
 }
 
 type FullscreenElement = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };

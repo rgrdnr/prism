@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDisplayAuth } from '@/lib/auth';
-import { channelHlsBase, fetchLineup, rewritePlaylist, safeHlsPath } from '@/lib/integrations/tvnow';
+import { channelHlsBase, fetchLineup, rewritePlaylist, safeHlsPath, withClosedCaptions } from '@/lib/integrations/tvnow';
 import { safeFetch } from '@/lib/utils/safeFetch';
 import { logError } from '@/lib/utils/logError';
 
@@ -44,7 +44,7 @@ export async function GET(
       return NextResponse.json({ error: "Channels DVR couldn't play this channel" }, { status: 502 });
     }
     if (rel.endsWith('.m3u8')) {
-      const body = rewritePlaylist(await upstream.text(), channelsUrl, n);
+      const body = withClosedCaptions(rewritePlaylist(await upstream.text(), channelsUrl, n));
       return new NextResponse(body, {
         headers: { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' },
       });

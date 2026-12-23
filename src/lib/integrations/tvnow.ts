@@ -130,3 +130,96 @@ export function safeHlsPath(parts: string[]): string | null {
   return parts.join('/');
 }
 
+
+/**
+ * A channel's individual provider feeds, in the order the TVNow server would
+ * fail over through them. Normally Prism plays the channel through Channels
+ * DVR, which picks the feed itself; choosing one of these plays it through
+ * Prism's own relay instead (src/lib/tv/hlsSessions.ts).
+ */
+export interface TvNowFeed {
+  id: number;
+  /** Provider: TPS, Moz or RJ */
+  source: string;
+  /** The provider's name for the feed, e.g. "US: ESPN FHD" */
+  name: string;
+  /** The provider's group, e.g. "US | Locals" */
+  group: string;
+  /** Stream URL on the provider's Dispatcharr (LAN). Never sent to the browser. */
+  url: string;
+}
+
+interface AppChannel {
+  number: number;
+  streams: { id: number; source: string; name: string; quality: string; url: string }[];
+}
+
+/** Feeds change only when the lineup is re-synced (every few hours). */
+const FEEDS_CACHE_MS = 5 * 60 * 1000;
+type FeedCache = { at: number; feeds: Map<number, TvNowFeed[]> };
+const gf = globalThis as typeof globalThis & { __prismTvNowFeeds?: FeedCache; __prismTvNowFeedsPending?: Promise<Map<number, TvNowFeed[]>> };
+
+async function loadFeeds(): Promise<Map<number, TvNowFeed[]>> {
+  const hit = gf.__prismTvNowFeeds;
+  if (hit && Date.now() - hit.at < FEEDS_CACHE_MS) return hit.feeds;
+  if (gf.__prismTvNowFeedsPending) return gf.__prismTvNowFeedsPending;
+
+  const run = (async () => {
+    const base = await resolveBaseUrl();
+    if (!base) throw new TvNowUnconfiguredError();
+    try {
+      const res = await safeFetch(`${base}/api/tvnow/app/channels`, { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`tvnow feeds -> ${res.status}`);
+      const body = (await res.json()) as { channels: AppChannel[] };
+      const feeds = new Map<number, TvNowFeed[]>();
+      for (const c of body.channels) {
+        feeds.set(
+          c.number,
+          c.streams.map((s) => ({ id: s.id, source: s.source, name: s.name, group: s.quality, url: s.url }))
+        );
+      }
+      gf.__prismTvNowFeeds = { at: Date.now(), feeds };
+      return feeds;
+    } catch (err) {
+      if (hit) return hit.feeds;
+      throw err;
+    }
+  })();
+  gf.__prismTvNowFeedsPending = run;
+  try {
+    return await run;
+  } finally {
+    gf.__prismTvNowFeedsPending = undefined;
+  }
+}
+
+export async function fetchFeeds(number: number): Promise<TvNowFeed[]> {
+  return (await loadFeeds()).get(number) ?? [];
+}
+
+/**
+ * Declare the in-band (CEA-608) captions in a master playlist. Most US
+ * channels carry them inside the video, and Safari only offers them as a
+ * caption track when the master playlist says they're there; hls.js finds
+ * them either way.
+ */
+export function withClosedCaptions(master: string): string {
+  if (!master.includes('#EXT-X-STREAM-INF') || master.includes('CLOSED-CAPTIONS')) return master;
+  const media = '#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",LANGUAGE="en",INSTREAM-ID="CC1",DEFAULT=YES,AUTOSELECT=YES';
+  const out: string[] = [];
+  let added = false;
+  for (const line of master.split('\n')) {
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      if (!added) { out.push(media); added = true; }
+      out.push(`${line},CLOSED-CAPTIONS="cc"`);
+    } else {
+      out.push(line.replace(/^#EXT-X-VERSION:[1-3]$/, '#EXT-X-VERSION:4'));
+    }
+  }
+  return out.join('\n');
+}
+
+/** Master playlist for a feed played through Prism's relay. */
+export function feedMasterPlaylist(): string {
+  return withClosedCaptions('#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\nindex.m3u8\n');
+}

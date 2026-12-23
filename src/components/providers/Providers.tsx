@@ -20,6 +20,7 @@ import { FamilyProvider } from './FamilyProvider';
 import { GlobalInputProvider } from '@/lib/hooks/useGlobalInput';
 import { TimeFormatProvider } from './TimeFormatProvider';
 import { DisplayHeartbeat } from '@/components/displays/DisplayHeartbeat';
+import { TvPlayerProvider } from '@/lib/tv/TvPlayerContext';
 
 // simple-keyboard accesses browser globals at module load — must be client-only
 const VirtualKeyboard = dynamic(
@@ -58,7 +59,7 @@ export function Providers({ children, defaultMode = 'system' }: ProvidersProps) 
           <AuthProvider>
             <TimeFormatProvider>
               <GlobalInputProvider>
-                {children}
+                <TvPlayerProvider>{children}</TvPlayerProvider>
                 <VirtualKeyboard />
                 <KeyboardToggleButton />
                 <DisplayHeartbeat />

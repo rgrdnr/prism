@@ -41,3 +41,29 @@ describe('tvnow HLS proxy helpers', () => {
     expect(safeHlsPath(['a', 'b', 'c', 'd'])).toBeNull();
   });
 });
+
+describe('withClosedCaptions', () => {
+  const { withClosedCaptions, feedMasterPlaylist } = jest.requireActual('../tvnow') as typeof import('../tvnow');
+
+  it('declares the in-band captions on every variant of a master playlist', () => {
+    const master = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\n/api/tvnow/hls/700101/stream.m3u8?x=1\n';
+    const out = withClosedCaptions(master);
+    expect(out).toContain('#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc"');
+    expect(out).toContain('#EXT-X-VERSION:4');
+    expect(out).toContain('BANDWIDTH=8000000,RESOLUTION=1920x1080,CLOSED-CAPTIONS="cc"');
+    expect(out.indexOf('#EXT-X-MEDIA')).toBeLessThan(out.indexOf('#EXT-X-STREAM-INF'));
+  });
+
+  it('leaves media playlists and already-declared masters alone', () => {
+    const media = '#EXTM3U\n#EXTINF:2.0,\nstream1.ts\n';
+    expect(withClosedCaptions(media)).toBe(media);
+    const declared = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CLOSED-CAPTIONS=NONE\na.m3u8\n';
+    expect(withClosedCaptions(declared)).toBe(declared);
+  });
+
+  it('builds a feed master that points at the relay playlist', () => {
+    const out = feedMasterPlaylist();
+    expect(out).toContain('CLOSED-CAPTIONS="cc"');
+    expect(out.trim().split('\n').pop()).toBe('index.m3u8');
+  });
+});
